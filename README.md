@@ -8,6 +8,17 @@ Ray traced lighting and hair physics for Link, as a mod for
 
 This repository contains no game files. You need your own copy of the game, as required by Dusklight.
 
+## What you get today
+
+- **Long shadows** cast by the sun and moon, which follow the time of day.
+- **Real shadows for characters**, traced from their actual meshes.
+- **Dynamic lights** from torches and effects, with traced shadows and one light bounce.
+- **Hair physics** for Link: gravity, inertia and a gentle breeze.
+- **Hair that reacts to the light**: it receives the traced shadows and lights like the rest of the
+  scene, and on high quality the loose locks cast shadows too.
+- **Optional RT cores mode** (beta) for sun and moon shadows.
+- **Everything is opt-in**, with a tabbed settings window in English and Spanish.
+
 ## Screenshots
 
 Original game on the left, ReTwilight with ray traced lighting on the right, captured in shader mode.
@@ -145,6 +156,9 @@ cambia para volverlo "realista sin más". El objetivo final es crear herramienta
 filtro más como ReShade; hoy solo el modo opcional de núcleos RT (sombras de sol y luna) usa Vulkan
 directamente. El pelo es una implementación propia del mod; no usa AMD
 TressFX ni NVIDIA HairWorks.
+
+Mejoras actuales: sombras alargadas de sol y luna, sombras reales de los personajes, luces dinámicas
+con rebote, físicas de pelo y pelo que reacciona a las luces y sombras trazadas.
 
 Contacto en Discord: `thevixcho`.
 
