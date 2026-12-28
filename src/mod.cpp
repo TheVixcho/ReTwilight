@@ -119,6 +119,7 @@ ConfigVarHandle g_cvarHairLength = 0;
 ConfigVarHandle g_cvarHairStiffness = 0;
 ConfigVarHandle g_cvarHairWind = 0;
 ConfigVarHandle g_cvarLanguage = 0;
+ConfigVarHandle g_cvarTracer = 0;  // 0 shaders, 1 RT cores
 ConfigVarHandle g_cvarHairBounce = 0;
 
 hair::Hair g_hair;  // game thread
@@ -252,14 +253,14 @@ HookAction on_model(ModContext*, void* args, void*, void*) {
 
 // The game's blob shadows would double up with the traced ones.
 HookAction on_game_shadow(ModContext*, void*, void*, void*) {
-    return g_tracing && get_bool(g_cvarCharacters, true) ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
+    return g_tracing && get_bool(g_cvarCharacters, false) ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
 }
 
 // Returns true when the character tree changed. Model pointers are consumed here and never kept.
 bool update_characters() {
     std::sort(g_models.begin(), g_models.end());
     g_models.erase(std::unique(g_models.begin(), g_models.end()), g_models.end());
-    if (!get_bool(g_cvarCharacters, true)) {
+    if (!get_bool(g_cvarCharacters, false)) {
         g_models.clear();
     }
     // Interpolated frames submit no models: keep the last pose for a few frames.
@@ -785,7 +786,7 @@ HairTarget link_hair_target() {
 }
 
 int hair_quality() {
-    return static_cast<int>(std::clamp<int64_t>(get_int(g_cvarHairQuality, 3), 0, 4));
+    return static_cast<int>(std::clamp<int64_t>(get_int(g_cvarHairQuality, 0), 0, 4));
 }
 
 void update_hair(const CameraInfo& camera) {
@@ -916,6 +917,8 @@ void update_hair(const CameraInfo& camera) {
     }
 }
 
+#include "rtcores.hpp"
+
 void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
     g_tracing = false;
     if (stage->game_view == nullptr) {
@@ -926,7 +929,7 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
         return;
     }
     update_hair(camera);
-    if (!get_bool(g_cvarEnabled, true)) {
+    if (!get_bool(g_cvarEnabled, false)) {
         return;
     }
     Uniforms uniforms{};
@@ -960,7 +963,7 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
 
     uniforms.min_distance = static_cast<float>(get_int(g_cvarMinDistance, 40));
 
-    const float strength = static_cast<float>(get_int(g_cvarLights, 100)) / 100.0f;
+    const float strength = static_cast<float>(get_int(g_cvarLights, 0)) / 100.0f;
     uniforms.light_count = strength > 0.0f ? gather_lights(camera.eye, uniforms.lights) : 0;
     for (uint32_t i = 0; i < uniforms.light_count; ++i) {
         for (float& channel : uniforms.lights[i].color) {
@@ -972,7 +975,7 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
         outdoors ? 0.0f : static_cast<float>(get_int(g_cvarReflections, 0)) / 100.0f;
     std::memcpy(uniforms.proj_from_world, camera.proj_from_world, sizeof(camera.proj_from_world));
 
-    uniforms.bounce_strength = static_cast<float>(get_int(g_cvarBounce, 100)) / 100.0f;
+    uniforms.bounce_strength = static_cast<float>(get_int(g_cvarBounce, 0)) / 100.0f;
     uniforms.bounce_rays =
         static_cast<uint32_t>(std::clamp<int64_t>(get_int(g_cvarBounceRays, 6), 1, 24));
 
@@ -1005,7 +1008,29 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
         draw(kDebug);
     } else {
         if (sun) {
-            draw(kShadows);
+            bool traced = false;
+            if (get_int(g_cvarTracer, 0) == 1) {
+                rtcores::Frame frame{};
+                std::memcpy(frame.world_from_proj, uniforms.world_from_proj, 64);
+                std::memcpy(frame.world_from_view, uniforms.world_from_view, 64);
+                std::memcpy(frame.proj_from_world, uniforms.proj_from_world, 64);
+                std::memcpy(frame.eye, camera.eye, sizeof(frame.eye));
+                std::memcpy(frame.light, uniforms.dir_to_light, sizeof(frame.light));
+                frame.strength = uniforms.strength;
+                frame.bias = uniforms.bias;
+                frame.softness = uniforms.softness;
+                frame.min_distance = uniforms.min_distance;
+                frame.samples = uniforms.samples;
+                {
+                    std::lock_guard lock(g_geometryMutex);
+                    frame.geometry = g_pendingGeometry;
+                }
+                traced = frame.geometry != nullptr &&
+                         rtcores::submit(frame, targets);
+            }
+            if (!traced) {
+                draw(kShadows);
+            }
         }
         if (uniforms.reflection_strength > 0.0f && targets.color != nullptr) {
             draw(kReflections);
@@ -1042,18 +1067,19 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (svc_resource->load(mod_ctx, "rt.wgsl", &g_shaderSource) != MOD_OK) {
         return mods::set_error(error, MOD_ERROR, "failed to load rt.wgsl");
     }
-    if (!register_var("effectEnabled", CONFIG_VAR_BOOL, 1, g_cvarEnabled) ||
-        !register_var("characters", CONFIG_VAR_BOOL, 1, g_cvarCharacters) ||
-        !register_var("lights", CONFIG_VAR_INT, 100, g_cvarLights) ||
+    if (!register_var("effectEnabled", CONFIG_VAR_BOOL, 0, g_cvarEnabled) ||
+        !register_var("characters", CONFIG_VAR_BOOL, 0, g_cvarCharacters) ||
+        !register_var("lights", CONFIG_VAR_INT, 0, g_cvarLights) ||
         !register_var("reflections", CONFIG_VAR_INT, 0, g_cvarReflections) ||
-        !register_var("bounce", CONFIG_VAR_INT, 100, g_cvarBounce) ||
+        !register_var("bounce", CONFIG_VAR_INT, 0, g_cvarBounce) ||
         !register_var("bounceRays", CONFIG_VAR_INT, 6, g_cvarBounceRays) ||
-        !register_var("hairQuality", CONFIG_VAR_INT, 3, g_cvarHairQuality) ||
+        !register_var("hairQuality", CONFIG_VAR_INT, 0, g_cvarHairQuality) ||
         !register_var("hairLength", CONFIG_VAR_INT, 66, g_cvarHairLength) ||
         !register_var("hairStiffness", CONFIG_VAR_INT, 20, g_cvarHairStiffness) ||
         !register_var("hairPhysics", CONFIG_VAR_INT, 100, g_cvarHairBounce) ||
         !register_var("hairWind", CONFIG_VAR_INT, 100, g_cvarHairWind) ||
         !register_var("language", CONFIG_VAR_INT, 0, g_cvarLanguage) ||
+        !register_var("tracer", CONFIG_VAR_INT, 0, g_cvarTracer) ||
         !register_var("strength", CONFIG_VAR_INT, 45, g_cvarStrength) ||
         !register_var("samples", CONFIG_VAR_INT, 4, g_cvarSamples) ||
         !register_var("softness", CONFIG_VAR_INT, 2, g_cvarSoftness) ||
@@ -1081,6 +1107,9 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (svc_gfx->register_draw_type(mod_ctx, &hairDesc, &g_hairDrawType) != MOD_OK) {
         return mods::set_error(error, MOD_ERROR, "failed to register hair draw type");
     }
+    if (!rtcores::initialize()) {
+        return mods::set_error(error, MOD_ERROR, "failed to set up the RT cores mode");
+    }
     GfxStageHookDesc stageDesc = GFX_STAGE_HOOK_DESC_INIT;
     stageDesc.callback = on_scene_after_opaque;
     if (svc_gfx->register_stage_hook(
@@ -1106,6 +1135,7 @@ MOD_EXPORT ModResult mod_update(ModError*) {
 }
 
 MOD_EXPORT ModResult mod_shutdown(ModError*) {
+    rtcores::shutdown();
     release_pipelines();
     release_hair_gpu();
     if (daAlink_c* link = daAlink_getAlinkActorClass()) {

@@ -1,0 +1,79 @@
+#version 460
+// Sun/moon shadows with the GPU's ray tracing cores. Compile:
+//   glslc --target-env=vulkan1.2 shaders/rtcores.comp -o res/rtcores.spv
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 1, std430) readonly buffer Input { uvec2 pixel[]; };  // depth, normal
+layout(set = 0, binding = 2, std430) writeonly buffer Output { vec2 mask[]; };  // lit, distance
+layout(set = 0, binding = 3, std430) readonly buffer Params {
+    mat4 world_from_proj;
+    mat4 world_from_view;
+    vec4 light;  // xyz direction, w softness
+    vec4 eye;    // xyz, w bias
+    uvec4 size;  // width, height, samples
+    vec4 extra;  // x minimum distance
+};
+
+float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+bool blocked(vec3 origin, vec3 dir, uint mask_bits, float t_min) {
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, scene,
+        gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, mask_bits, origin, t_min, dir,
+        100000.0);
+    while (rayQueryProceedEXT(query)) {}
+    return rayQueryGetIntersectionTypeEXT(query, true) !=
+           gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= size.x || p.y >= size.y) {
+        return;
+    }
+    uint index = p.y * size.x + p.x;
+    float depth = uintBitsToFloat(pixel[index].x);
+    if (depth <= 0.0) {  // reversed Z: sky
+        mask[index] = vec2(1.0, 0.0);
+        return;
+    }
+    vec2 uv = (vec2(p) + 0.5) / vec2(size.xy);
+    vec4 h = world_from_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    vec3 world = h.xyz / h.w;
+
+    vec4 encoded = unpackUnorm4x8(pixel[index].y);
+    vec3 normal = light.xyz;
+    if (encoded.a >= 0.5) {
+        normal = normalize((world_from_view * vec4(normalize(encoded.xyz * 2.0 - 1.0), 0.0)).xyz);
+    }
+
+    float lit = 1.0;
+    float facing = dot(normal, light.xyz);
+    if (facing > 0.0) {
+        vec3 origin = world + normal * eye.w;
+        vec3 helper = abs(light.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+        vec3 tangent = normalize(cross(helper, light.xyz));
+        vec3 bitangent = cross(light.xyz, tangent);
+        float rotation = hash(vec2(p)) * 6.2831853;
+        uint hits = 0u;
+        for (uint i = 0u; i < size.z; ++i) {
+            float r = sqrt((float(i) + 0.5) / float(size.z)) * light.w;
+            float phi = float(i) * 2.3999632 + rotation;
+            vec3 dir = light.xyz;
+            if (size.z > 1u) {
+                dir = normalize(dir + (tangent * cos(phi) + bitangent * sin(phi)) * r);
+            }
+            // Level collision (mask 1) and characters (mask 2) need different self-shadow gaps.
+            if (blocked(origin, dir, 1u, extra.x) || blocked(origin, dir, 2u, min(extra.x, 3.0))) {
+                ++hits;
+            }
+        }
+        lit = 1.0 - float(hits) / float(size.z) * smoothstep(0.0, 0.15, facing);
+    }
+    mask[index] = vec2(lit, distance(world, eye.xyz));
+}

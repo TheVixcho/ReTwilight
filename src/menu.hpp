@@ -1,4 +1,4 @@
-// ReTwilight settings window, in English and Spanish.
+// Generated menu: ReTwilight settings window, in English and Spanish.
 // Included by mod.cpp after the config handles.
 #pragma once
 
@@ -30,11 +30,19 @@ inline ModResult tab_0(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
     const bool es = spanish();
     svc_ui->pane_add_section(mod_ctx, left, es ? "RAY TRACING (BETA)" : "Ray tracing (beta)");
     control(left, UI_CONTROL_TOGGLE, es ? "ILUMINACIÓN CON RAY TRACING" : "Ray traced lighting",
-        es ? "Activa o desactiva todas las sombras y luces trazadas. Se calcula en shaders, sin núcleos RT." : "Turns all traced shadows and lights on or off. Traced in shaders, without RT cores.",
+        es ? "Activa o desactiva todas las sombras y luces trazadas. Mira Núcleos RT más abajo." : "Turns all traced shadows and lights on or off. See RT cores below.",
         g_cvarEnabled);
     control(left, UI_CONTROL_NUMBER, es ? "RAYOS/PÍXEL" : "Rays per pixel",
         es ? "Más rayos dan bordes de sombra más suaves y cuestan más GPU." : "More rays give smoother shadow edges and cost more GPU.",
         g_cvarSamples, 1, 16);
+    svc_ui->pane_add_section(mod_ctx, left, es ? "NÚCLEOS RT (BETA)" : "RT cores (beta)");
+    {
+        static const char* const en[] = {"Shaders", "RT cores"};
+        static const char* const sp[] = {"Shaders", "Núcleos RT"};
+        control(left, UI_CONTROL_SELECT, es ? "SOMBRAS DE SOL EN" : "Sun shadows run on",
+            es ? "Núcleos RT usa el hardware de ray tracing mediante Vulkan (Linux, GPU con ray query). Las sombras llegan unos fotogramas tarde. Si no se puede, usa shaders. Las luces y el rebote siempre usan shaders." : "RT cores uses the ray tracing hardware through Vulkan (Linux, ray query GPUs). Shadows arrive a few frames late. Falls back to shaders if unavailable. Lights and bounce always use shaders.",
+            g_cvarTracer, 0, 0, es ? sp : en, 2);
+    }
     svc_ui->pane_add_section(mod_ctx, left, es ? "EXPERIMENTAL" : "Experimental");
     control(left, UI_CONTROL_NUMBER, es ? "REFLEJOS EN EL SUELO (%)" : "Floor reflections (%)",
         es ? "Refleja la escena en suelos planos de interiores, alfombras incluidas. 0 lo desactiva. Sin verificar." : "Reflects the scene on flat indoor floors, carpets included. 0 turns it off. Not verified.",

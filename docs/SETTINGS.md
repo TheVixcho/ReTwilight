@@ -6,8 +6,12 @@ Open **Mods → ReTwilight → ReTwilight settings**.
 
 ### Ray tracing (beta)
 
-- **Ray traced lighting**: Turns all traced shadows and lights on or off. Traced in shaders, without RT cores.
+- **Ray traced lighting**: Turns all traced shadows and lights on or off. See RT cores below.
 - **Rays per pixel** (1–16): More rays give smoother shadow edges and cost more GPU.
+
+### RT cores (beta)
+
+- **Sun shadows run on** (Shaders, RT cores): RT cores uses the ray tracing hardware through Vulkan (Linux, ray query GPUs). Shadows arrive a few frames late. Falls back to shaders if unavailable. Lights and bounce always use shaders.
 
 ### Experimental
 

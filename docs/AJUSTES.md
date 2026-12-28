@@ -6,8 +6,12 @@ Abre **Mods → ReTwilight → Ajustes de ReTwilight**.
 
 ### Ray tracing (beta)
 
-- **Iluminación con ray tracing**: Activa o desactiva todas las sombras y luces trazadas. Se calcula en shaders, sin núcleos RT.
+- **Iluminación con ray tracing**: Activa o desactiva todas las sombras y luces trazadas. Mira Núcleos RT más abajo.
 - **Rayos/píxel** (1–16): Más rayos dan bordes de sombra más suaves y cuestan más GPU.
+
+### Núcleos RT (beta)
+
+- **Sombras de sol en** (Shaders, Núcleos RT): Núcleos RT usa el hardware de ray tracing mediante Vulkan (Linux, GPU con ray query). Las sombras llegan unos fotogramas tarde. Si no se puede, usa shaders. Las luces y el rebote siempre usan shaders.
 
 ### Experimental
 
