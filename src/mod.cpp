@@ -1084,6 +1084,16 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     {
         return mods::set_error(error, MOD_ERROR, "failed to hook the game");
     }
+    void* active = nullptr;
+    void* lookup = nullptr;
+    if (svc_hook->resolve(mod_ctx, "dusk::interp::is_presentation_active", &active, nullptr) == MOD_OK &&
+        svc_hook->resolve(mod_ctx, "dusk::interp::lookup_replacement", &lookup, nullptr) == MOD_OK)
+    {
+        characters::presentation_active = reinterpret_cast<bool (*)()>(active);
+        characters::lookup_replacement = reinterpret_cast<bool (*)(const void*, Mtx)>(lookup);
+    } else {
+        svc_log->info(mod_ctx, "frame interpolation not found: hair may lag behind the animation");
+    }
     UiModsPanelDesc panelDesc = UI_MODS_PANEL_DESC_INIT;
     panelDesc.build = menu::panel;
     svc_ui->register_mods_panel(mod_ctx, &panelDesc);

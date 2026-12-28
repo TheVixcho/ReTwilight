@@ -7,7 +7,6 @@
 #include "JSystem/J3DGraphBase/J3DShapeMtx.h"
 #include "JSystem/J3DGraphBase/J3DVertex.h"
 #include <aurora/dl.hpp>
-#include "dusk/interp/frame_interpolation.h"
 
 #include "bvh.hpp"
 
@@ -69,9 +68,14 @@ inline void read_uv(const J3DVertexData& data, u32 index, float out[2]) {
     }
 }
 
+// Dusklight's frame interpolation, looked up by name at startup (see mod_initialize).
+inline bool (*presentation_active)() = nullptr;
+inline bool (*lookup_replacement)(const void* key, Mtx out) = nullptr;
+
 // Returns the interpolated pose Dusklight draws between game ticks.
 inline void presented(MtxP source, Mtx out) {
-    if (!dusk::interp::is_presentation_active() || !dusk::interp::lookup_replacement(source, out)) {
+    if (presentation_active == nullptr || lookup_replacement == nullptr ||
+        !presentation_active() || !lookup_replacement(source, out)) {
         std::memcpy(out, source, sizeof(Mtx));
     }
 }

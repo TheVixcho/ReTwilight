@@ -1,6 +1,7 @@
 #pragma once
 
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
+#define RTWI_VULKAN 1
 #include "rtcores_vk.hpp"
 #endif
 
@@ -24,7 +25,7 @@ inline std::atomic<Status> g_status{Status::Untried};
 inline std::atomic<bool> g_maskReady{false};
 inline std::atomic<bool> g_wanted{false};
 
-#ifdef __linux__
+#ifdef RTWI_VULKAN
 
 enum SlotState { kFree, kCopied, kMapping, kMapped };
 
