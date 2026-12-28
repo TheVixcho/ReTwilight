@@ -107,7 +107,8 @@ See [docs/SETTINGS.md](docs/SETTINGS.md) or [docs/AJUSTES.md](docs/AJUSTES.md).
 
 ## Known limitations
 
-- Linux x86_64 only. There is no Windows or macOS build yet.
+- Only tested in game on Linux x86_64. Builds for other platforms are unverified.
+- The RT cores mode only works on Linux.
 - The wolf's fur is untested and may crash the game.
 - No extra strands with the Zora armor.
 - Bounce light is grainy.
@@ -115,13 +116,14 @@ See [docs/SETTINGS.md](docs/SETTINGS.md) or [docs/AJUSTES.md](docs/AJUSTES.md).
 
 ## Building from source
 
-Requires CMake, Ninja, Clang and the Dusklight v2.0.0 source with its submodules.
+Requires CMake, Ninja, Git and a C++ compiler. Dusklight v2.0.0 is downloaded on the first configure.
 
 ```sh
-git clone --recursive --branch v2.0.0 https://github.com/TwilitRealm/dusklight ../dusklight-src
-cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
+cmake -B build -G Ninja
 cmake --build build
 ```
+
+To use an existing Dusklight checkout, add `-DDUSKLIGHT_DIR=/path/to/dusklight`.
 
 The package is written to `build/mods/retwilight.dusk`.
 
