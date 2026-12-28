@@ -3,5 +3,7 @@
   "name": "ReTwilight (BETA)",
   "version": "0.1.0",
   "author": "vixcho",
-  "description": "BETA. Ray traced lighting (beta) and physics for Link's hair (beta)."
+  "description": "BETA. Ray traced lighting (beta) and physics for Link's hair (beta).",
+  "icon": "res/icon.png",
+  "banner": "res/banner.png"
 }
