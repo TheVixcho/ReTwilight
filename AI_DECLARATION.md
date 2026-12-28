@@ -2,8 +2,7 @@
 
 ## Disclosure
 
-ReTwilight 0.1.x was developed under human direction, with an AI coding assistant (Claude) writing a
-substantial part of the code, shaders, documentation and artwork. The goals, design decisions and
+ReTwilight 0.1.x was developed under human direction, with an AI coding assistant. The goals, design decisions and
 in-game review were human. The policy below applies to contributions from now on.
 
 ## Permitted use
