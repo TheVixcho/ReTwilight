@@ -12,8 +12,15 @@ struct Uniforms {
     reflection_strength: f32,
     bounce_strength: f32,
     bounce_rays: u32,
+    ao_strength: f32,
+    ao_radius: f32,
+    ao_rays: u32,
     proj_from_world: mat4x4f,
     lights: array<Light, 8>,
+    window_color: vec3f,
+    window_count: u32,
+    windows: array<Beam, 8>,
+    soft_rays: u32,
 }
 
 struct Light {
@@ -21,6 +28,13 @@ struct Light {
     radius: f32,
     color: vec3f,
     pad: f32,
+}
+
+struct Beam {
+    source: vec3f,
+    radius: f32,
+    dir: vec3f,
+    length: f32,
 }
 
 struct Node {
@@ -154,6 +168,30 @@ fn surface_at(position: vec2f) -> Surface {
     return Surface(unproject(position / size, depth), normal, true);
 }
 
+// Share of the rays that reach a disc of the given radius around the target.
+fn visibility(origin: vec3f, target_point: vec3f, radius: f32, gap: f32, pixel: vec2f) -> f32 {
+    let dir = normalize(target_point - origin);
+    let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(dir.y) > 0.9);
+    let tangent = normalize(cross(helper, dir));
+    let bitangent = cross(dir, tangent);
+    let rotation = hash(pixel) * 6.2831853;
+    var open = 0.0;
+    for (var i = 0u; i < uniforms.soft_rays; i += 1u) {
+        var aim = target_point;
+        if uniforms.soft_rays > 1u {
+            let r = sqrt((f32(i) + 0.5) / f32(uniforms.soft_rays)) * radius;
+            let phi = f32(i) * 2.3999632 + rotation;
+            aim += (tangent * cos(phi) + bitangent * sin(phi)) * r;
+        }
+        let ray = aim - origin;
+        let reach = length(ray);
+        if !trace(origin, ray / reach, gap, reach, true).found {
+            open += 1.0;
+        }
+    }
+    return open / f32(uniforms.soft_rays);
+}
+
 // Point lights with traced shadows. Blended as scene * (1 + output).
 fn lights_at_pixel(position: vec4f) -> vec4f {
     let surface = surface_at(position.xy);
@@ -173,10 +211,32 @@ fn lights_at_pixel(position: vec4f) -> vec4f {
                 continue;
             }
             let falloff = 1.0 - distance / light.radius;
-            if trace(origin, dir, uniforms.min_distance, distance - 60.0, true).found {
+            // The aim stops short of the source, which often sits inside a model.
+            let open = visibility(origin, light.position - dir * 60.0, 20.0, uniforms.min_distance,
+                position.xy);
+            sum += light.color * falloff * falloff * facing * open;
+        }
+        // Window light: inside the beam, facing the window and with a clear way to it.
+        for (var i = 0u; i < uniforms.window_count; i += 1u) {
+            let beam = uniforms.windows[i];
+            let offset = origin - beam.source;
+            let along = dot(offset, beam.dir);
+            if along <= 0.0 || along > beam.length * 1.3 {
                 continue;
             }
-            sum += light.color * falloff * falloff * facing;
+            let across = length(offset - beam.dir * along);
+            if across >= beam.radius * 1.2 {
+                continue;
+            }
+            let facing = dot(surface.normal, -beam.dir);
+            if facing <= 0.0 {
+                continue;
+            }
+            // Stop short of the window itself, whose frame and panes are part of the room.
+            let open = visibility(origin, origin - beam.dir * (along - 30.0), along * 0.05, 1.0,
+                position.xy);
+            let edge = 1.0 - smoothstep(beam.radius * 0.8, beam.radius * 1.2, across);
+            sum += uniforms.window_color * edge * (0.3 + 0.7 * facing) * open;
         }
     }
     return vec4f(sum, 0.0);
@@ -196,11 +256,16 @@ fn floor_material(world: vec3f) -> u32 {
     return u32(triangles[hit.triangle].e1.w);
 }
 
-// Floor reflections: traced hit, color taken from the screen.
+// Mirror reflections: traced hit, color taken from the screen.
 @fragment
 fn fs_reflect(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let surface = surface_at(position.xy);
-    if !surface.valid || surface.normal.y < 0.97 {
+    if !surface.valid {
+        return vec4f(0.0);
+    }
+    // Only mirror materials reflect.
+    let probe = trace(surface.world + surface.normal * 4.0, -surface.normal, 0.0, 8.0, false);
+    if !probe.found || triangles[probe.triangle].e1.w < 100.5 {
         return vec4f(0.0);
     }
     let size = vec2f(textureDimensions(scene_depth));
@@ -303,6 +368,34 @@ fn bounce_at_pixel(position: vec4f) -> vec4f {
         sum += radiance * (1.0 - hit.t / 900.0);
     }
     return vec4f(sum / f32(uniforms.bounce_rays) * uniforms.bounce_strength, 0.0);
+}
+
+// Ray traced ambient occlusion: how much of the surroundings each point sees in the 3D scene.
+@fragment
+fn fs_occlusion(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let surface = surface_at(position.xy);
+    if !surface.valid {
+        return vec4f(1.0);
+    }
+    let origin = surface.world + surface.normal * min(uniforms.bias, 3.0);
+    let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(surface.normal.y) > 0.9);
+    let tangent = normalize(cross(helper, surface.normal));
+    let bitangent = cross(surface.normal, tangent);
+    let rotation = hash(position.xy) * 6.2831853;
+    var blocked = 0.0;
+    for (var i = 0u; i < uniforms.ao_rays; i += 1u) {
+        let u = (f32(i) + 0.5) / f32(uniforms.ao_rays);
+        let r = sqrt(u);
+        let phi = f32(i) * 2.3999632 + rotation;
+        let dir = tangent * (r * cos(phi)) + bitangent * (r * sin(phi)) +
+            surface.normal * sqrt(1.0 - u);
+        let hit = trace(origin, dir, 0.5, uniforms.ao_radius, false);
+        if hit.found {
+            blocked += 1.0 - hit.t / uniforms.ao_radius;
+        }
+    }
+    let open = 1.0 - blocked / f32(uniforms.ao_rays) * min(uniforms.ao_strength, 1.0);
+    return vec4f(vec3f(open), 1.0);
 }
 
 @fragment

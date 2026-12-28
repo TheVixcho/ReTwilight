@@ -33,6 +33,7 @@
 #include "characters.hpp"
 #include "hair.hpp"
 #include "hair_joints.hpp"
+#include "room.hpp"
 #include "sun.hpp"
 
 #include <atomic>
@@ -77,13 +78,20 @@ struct Uniforms {
     float reflection_strength;
     float bounce_strength;
     uint32_t bounce_rays;
-    float padding[3];
+    float ao_strength;
+    float ao_radius;
+    uint32_t ao_rays;
     float proj_from_world[16];
     PointLight lights[kMaxLights];
+    float window_color[3];
+    uint32_t window_count;
+    room::Beam windows[room::kMaxBeams];
+    uint32_t soft_rays;
+    float padding[3];
 };
 static_assert(sizeof(Uniforms) % 16 == 0);
 
-enum Pass { kShadows, kReflections, kLights, kBounce, kDebug, kPassCount };
+enum Pass { kShadows, kReflections, kLights, kBounce, kOcclusion, kDebug, kPassCount };
 
 struct DrawPayload {
     WGPUTextureView color;
@@ -114,6 +122,11 @@ ConfigVarHandle g_cvarHairWind = 0;
 ConfigVarHandle g_cvarLanguage = 0;
 ConfigVarHandle g_cvarTracer = 0;
 ConfigVarHandle g_cvarHairBounce = 0;
+ConfigVarHandle g_cvarOcclusion = 0;
+ConfigVarHandle g_cvarOcclusionRadius = 0;
+ConfigVarHandle g_cvarOcclusionRays = 0;
+ConfigVarHandle g_cvarWindows = 0;
+ConfigVarHandle g_cvarSoftShadows = 0;
 
 hair::Hair g_hair;
 
@@ -125,9 +138,10 @@ struct HairQuality {
     bool physics;
 };
 constexpr HairQuality kHairQuality[] = {{0, 0, 0.0f, false, false}, {0, 0, 0.0f, false, true},
-    {4, 1000, 0.15f, false, true}, {6, 2000, 0.14f, false, true}, {10, 4500, 0.12f, true, true}};
+    {4, 2500, 0.15f, false, true}, {6, 5000, 0.14f, false, true}, {10, 10000, 0.12f, true, true}};
 
 int hair_quality();
+bool is_outdoors();
 
 DEFINE_HOOK(&mDoExt_modelUpdateDL, ModelUpdate);
 DEFINE_HOOK(&mDoExt_modelEntryDL, ModelEntry);
@@ -137,8 +151,9 @@ DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
 std::vector<J3DModel*> g_models;
 Bvh g_world;
 Bvh g_characters;
-int g_framesWithoutModels = 0;
+std::chrono::steady_clock::time_point g_modelsSeen;
 bool g_tracing = false;
+bool g_sunTraced = false;  // the sun cast traced shadows last frame
 
 GfxDrawTypeHandle g_drawType = 0;
 GfxStageHookHandle g_stageHook = 0;
@@ -160,6 +175,11 @@ struct GpuState {
     uint64_t triBytes = 0;
     std::shared_ptr<const Bvh> uploaded;
 } g_gpu;
+
+// Drops models drawn after the scene (HUD, menus): they may be freed before the next trace.
+void on_frame_end(ModContext*, const GfxStageContext*, void*) {
+    g_models.clear();
+}
 
 int64_t get_int(ConfigVarHandle handle, int64_t fallback) {
     int64_t value = fallback;
@@ -225,10 +245,25 @@ uint64_t hash_triangles(const std::vector<Tri>& tris) {
     return hash;
 }
 
+// The wolf's chain is made of rigid models, which the joint count below would not catch.
+bool is_wolf_chain(const J3DModel* model) {
+    daAlink_c* link = daAlink_getAlinkActorClass();
+    return link != nullptr && link->checkWolf() &&
+           std::find(std::begin(link->mpWlChainModels), std::end(link->mpWlChainModels), model) !=
+               std::end(link->mpWlChainModels);
+}
+
 // Records every skinned model the game submits, to trace characters.
 HookAction on_model(ModContext*, void* args, void*, void*) {
     J3DModel* model = mods::arg<J3DModel*>(args, 0);
-    if (model != nullptr && model->getModelData()->getJointNum() > 1 && g_models.size() < 128) {
+    // Indoors the rooms and props are traced as drawn, not as the collision system sees them.
+    if (model != nullptr && model->getModelData()->getJointNum() == 1 && !is_outdoors() &&
+        !is_wolf_chain(model) && get_bool(g_cvarEnabled, false))
+    {
+        room::on_model(model);
+    }
+    if (model != nullptr && (model->getModelData()->getJointNum() > 1 || is_wolf_chain(model)) &&
+        g_models.size() < 128) {
         g_models.push_back(model);
     }
     return HOOK_CONTINUE;
@@ -236,7 +271,7 @@ HookAction on_model(ModContext*, void* args, void*, void*) {
 
 // Skips the game's blob shadows while characters are traced.
 HookAction on_game_shadow(ModContext*, void*, void*, void*) {
-    return g_tracing && get_bool(g_cvarCharacters, false) ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
+    return g_tracing && g_sunTraced && get_bool(g_cvarCharacters, false) ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
 }
 
 // Rebuilds the character BVH; returns true when it changed.
@@ -246,10 +281,14 @@ bool update_characters() {
     if (!get_bool(g_cvarCharacters, false)) {
         g_models.clear();
     }
-    if (g_models.empty() && (++g_framesWithoutModels < 8 || g_characters.tris.empty())) {
+    // By time, not frames: at high frame rates many painted frames pass between game ticks.
+    const auto now = std::chrono::steady_clock::now();
+    if (g_models.empty() &&
+        (now - g_modelsSeen < std::chrono::milliseconds(250) || g_characters.tris.empty()))
+    {
         return false;
     }
-    g_framesWithoutModels = 0;
+    g_modelsSeen = now;
     static std::vector<Tri> tris;
     tris.clear();
     for (J3DModel* model : g_models) {
@@ -267,7 +306,12 @@ bool update_characters() {
 void update_geometry() {
     static std::vector<Tri> tris;
     tris.clear();
-    gather_triangles(tris);
+    if (!is_outdoors()) {
+        room::gather(tris);
+    }
+    if (tris.empty()) {
+        gather_triangles(tris);
+    }
     const uint64_t hash = hash_triangles(tris);
     const bool worldChanged = hash != g_geometryHash;
     if (worldChanged) {
@@ -346,9 +390,9 @@ bool ensure_pipelines(const GfxRenderTargetLayout& target) {
             .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha},
         .alpha = multiply.alpha,
     };
-    const WGPUBlendState* blends[kPassCount] = {&multiply, &mix, &addScaled, &addScaled, nullptr};
+    const WGPUBlendState* blends[kPassCount] = {&multiply, &mix, &addScaled, &addScaled, &multiply, nullptr};
     const char* entryPoints[kPassCount] = {
-        "fs_main", "fs_reflect", "fs_lights", "fs_bounce", "fs_main"};
+        "fs_main", "fs_reflect", "fs_lights", "fs_bounce", "fs_occlusion", "fs_main"};
     bool complete = true;
     for (int i = 0; i < kPassCount; ++i) {
         WGPUColorTargetState targets[GFX_MAX_COLOR_ATTACHMENTS];
@@ -425,7 +469,7 @@ void on_draw(
 
     static const uint32_t kBindings[kPassCount][6] = {
         {0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4}, {0, 1, 2, 3, 4, 5},
-        {0, 1, 2, 3, 4, 5}};
+        {0, 1, 2, 3, 4}, {0, 1, 2, 3, 4, 5}};
     WGPUBindGroupEntry all[6];
     for (uint32_t i = 0; i < 6; ++i) {
         all[i] = WGPU_BIND_GROUP_ENTRY_INIT;
@@ -441,7 +485,7 @@ void on_draw(
     all[4].buffer = g_gpu.tris;
     all[4].size = geometry->tris.size() * sizeof(PackedTri);
     all[5].textureView = data.color;
-    const uint32_t count = data.pass == kLights ? 5 : 6;
+    const uint32_t count = data.pass == kLights || data.pass == kOcclusion ? 5 : 6;
     WGPUBindGroupEntry entries[6];
     for (uint32_t i = 0; i < count; ++i) {
         entries[i] = all[kBindings[data.pass][i]];
@@ -778,7 +822,7 @@ void update_hair(const CameraInfo& camera) {
     }
     const size_t strands = target.fur ? quality.coat : 9000;
     const float strandLength =
-        static_cast<float>(get_int(g_cvarHairLength, 66)) / 10.0f * (target.fur ? 0.65f : 1.0f);
+        static_cast<float>(get_int(g_cvarHairLength, 66)) / 10.0f;
     static auto last = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
     const float elapsed = std::chrono::duration<float>(now - last).count();
@@ -799,7 +843,7 @@ void update_hair(const CameraInfo& camera) {
 
     hair::Settings settings;
     settings.stiffness = static_cast<float>(get_int(g_cvarHairStiffness, 20)) / 100.0f *
-        (target.fur ? 1.8f : 1.0f);
+        (target.fur ? 0.8f : 1.0f);
     {
         cXyz position = daAlink_getAlinkActorClass()->current.pos;
         cXyz direction(0.0f, 0.0f, 0.0f);
@@ -847,7 +891,8 @@ void update_hair(const CameraInfo& camera) {
     std::memcpy(uniforms.proj_from_world, camera.proj_from_world, sizeof(uniforms.proj_from_world));
     std::memcpy(uniforms.view_from_world, camera.view_from_world, sizeof(uniforms.view_from_world));
     std::memcpy(uniforms.eye, camera.eye, sizeof(uniforms.eye));
-    uniforms.width = quality.width;
+    // Coat strands are wider than head locks, to read as fur and not as whiskers.
+    uniforms.width = quality.width * (target.fur ? 1.8f : 1.0f);
     uniforms.color[0] = target.fur ? 0.13f : 0.26f;
     uniforms.color[1] = target.fur ? 0.13f : 0.16f;
     uniforms.color[2] = target.fur ? 0.15f : 0.07f;
@@ -957,6 +1002,43 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
         }
     }
 
+    // Soft shadows: several rays toward an area instead of one toward a point.
+    uniforms.soft_rays = 1;
+    if (get_bool(g_cvarSoftShadows, false)) {
+        uniforms.soft_rays = 8;
+        uniforms.samples = std::max(uniforms.samples, 8u);
+        uniforms.softness = std::max(uniforms.softness, 0.04f);
+    }
+
+    uniforms.ao_strength = static_cast<float>(get_int(g_cvarOcclusion, 0)) / 100.0f;
+    uniforms.ao_radius = static_cast<float>(get_int(g_cvarOcclusionRadius, 80));
+    uniforms.ao_rays =
+        static_cast<uint32_t>(std::clamp<int64_t>(get_int(g_cvarOcclusionRays, 6), 1, 24));
+
+    const float windows = static_cast<float>(get_int(g_cvarWindows, 0)) / 100.0f;
+    if (!outdoors && windows > 0.0f) {
+        uniforms.window_count = room::beams(uniforms.windows);
+        // Warm sun by day, a faint blue by night.
+        const float daytime = wrap_daytime(dComIfGs_getTime());
+        const bool day = daytime > 90.0f && daytime < 270.0f;
+        uniforms.window_color[0] = windows * (day ? 1.0f : 0.15f);
+        uniforms.window_color[1] = windows * (day ? 0.85f : 0.2f);
+        uniforms.window_color[2] = windows * (day ? 0.6f : 0.35f);
+    }
+    static uint32_t lastWindows = 0;
+    if (uniforms.window_count != lastWindows) {
+        lastWindows = uniforms.window_count;
+        char message[200];
+        for (uint32_t i = 0; i < uniforms.window_count; ++i) {
+            const room::Beam& b = uniforms.windows[i];
+            std::snprintf(message, sizeof(message),
+                "window %u: at %.0f %.0f %.0f dir %.2f %.2f %.2f radius %.0f length %.0f", i,
+                b.source[0], b.source[1], b.source[2], b.dir[0], b.dir[1], b.dir[2], b.radius,
+                b.length);
+            svc_log->info(mod_ctx, message);
+        }
+    }
+
     GfxRange range{0, 0};
     if (svc_gfx->push_uniform(mod_ctx, &uniforms, sizeof(uniforms), &range) != MOD_OK) {
         return;
@@ -997,7 +1079,10 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
         if (uniforms.reflection_strength > 0.0f && targets.color != nullptr) {
             draw(kReflections);
         }
-        if (uniforms.light_count > 0) {
+        if (uniforms.ao_strength > 0.0f) {
+            draw(kOcclusion);
+        }
+        if (uniforms.light_count > 0 || uniforms.window_count > 0) {
             draw(kLights);
         }
         if (uniforms.bounce_strength > 0.0f && targets.color != nullptr) {
@@ -1005,6 +1090,7 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
         }
     }
     g_tracing = true;
+    g_sunTraced = sun;
 }
 
 #include "menu.hpp"
@@ -1033,6 +1119,11 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_var("reflections", CONFIG_VAR_INT, 0, g_cvarReflections) ||
         !register_var("bounce", CONFIG_VAR_INT, 0, g_cvarBounce) ||
         !register_var("bounceRays", CONFIG_VAR_INT, 6, g_cvarBounceRays) ||
+        !register_var("occlusion", CONFIG_VAR_INT, 0, g_cvarOcclusion) ||
+        !register_var("occlusionRadius", CONFIG_VAR_INT, 80, g_cvarOcclusionRadius) ||
+        !register_var("occlusionRays", CONFIG_VAR_INT, 6, g_cvarOcclusionRays) ||
+        !register_var("softShadows", CONFIG_VAR_BOOL, 0, g_cvarSoftShadows) ||
+        !register_var("windows", CONFIG_VAR_INT, 0, g_cvarWindows) ||
         !register_var("hairQuality", CONFIG_VAR_INT, 0, g_cvarHairQuality) ||
         !register_var("hairLength", CONFIG_VAR_INT, 66, g_cvarHairLength) ||
         !register_var("hairStiffness", CONFIG_VAR_INT, 20, g_cvarHairStiffness) ||
@@ -1076,6 +1167,12 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
             mod_ctx, GFX_STAGE_SCENE_AFTER_OPAQUE, &stageDesc, &g_stageHook) != MOD_OK)
     {
         return mods::set_error(error, MOD_ERROR, "failed to register stage hook");
+    }
+    GfxStageHookDesc endDesc = GFX_STAGE_HOOK_DESC_INIT;
+    endDesc.callback = on_frame_end;
+    GfxStageHookHandle endHook = 0;
+    if (svc_gfx->register_stage_hook(mod_ctx, GFX_STAGE_FRAME_AFTER_HUD, &endDesc, &endHook) != MOD_OK) {
+        return mods::set_error(error, MOD_ERROR, "failed to register frame end hook");
     }
     if (mods::hook::add_pre<ModelUpdate>(on_model) != MOD_OK ||
         mods::hook::add_pre<ModelEntry>(on_model) != MOD_OK ||
@@ -1126,6 +1223,7 @@ MOD_EXPORT ModResult mod_shutdown(ModError*) {
     g_geometryHash = 0;
     g_hasGeometry = false;
     g_models.clear();
+    room::g_models.clear();
     g_world = {};
     g_characters = {};
     g_tracing = false;

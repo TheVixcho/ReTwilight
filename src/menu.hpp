@@ -42,8 +42,8 @@ inline ModResult tab_0(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
             g_cvarTracer, 0, 0, es ? sp : en, 2);
     }
     svc_ui->pane_add_section(mod_ctx, left, es ? "EXPERIMENTAL" : "Experimental");
-    control(left, UI_CONTROL_NUMBER, es ? "REFLEJOS EN EL SUELO (%)" : "Floor reflections (%)",
-        es ? "Refleja la escena en suelos planos de interiores, alfombras incluidas. 0 lo desactiva. Sin verificar." : "Reflects the scene on flat indoor floors, carpets included. 0 turns it off. Not verified.",
+    control(left, UI_CONTROL_NUMBER, es ? "REFLEJOS EN ESPEJOS (%)" : "Mirror reflections (%)",
+        es ? "Refleja en los espejos lo que hay en pantalla. 0 lo desactiva. Sin verificar." : "Mirrors reflect what is on screen. 0 turns it off. Not verified.",
         g_cvarReflections, 0, 100);
     return MOD_OK;
 }
@@ -60,6 +60,19 @@ inline ModResult tab_1(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
     control(left, UI_CONTROL_TOGGLE, es ? "SOMBRAS DE PERSONAJES" : "Character shadows",
         es ? "Link, personajes y criaturas proyectan sombras trazadas. Cuesta CPU." : "Link, characters and creatures cast traced shadows. Costs CPU.",
         g_cvarCharacters);
+    control(left, UI_CONTROL_TOGGLE, es ? "SOMBRAS SUAVES" : "Soft shadows",
+        es ? "Bordes difuminados en sol, luces y ventanas. Lanza 8 rayos y cuesta más GPU." : "Blurred edges for sun, lights and windows. Casts 8 rays and costs more GPU.",
+        g_cvarSoftShadows);
+    svc_ui->pane_add_section(mod_ctx, left, es ? "OCLUSIÓN AMBIENTAL (RT)" : "Ambient occlusion (RT)");
+    control(left, UI_CONTROL_NUMBER, es ? "OCLUSIÓN (%)" : "Occlusion (%)",
+        es ? "Oscurece rincones y contactos trazando rayos en la escena 3D. 0 lo desactiva." : "Darkens corners and contacts by tracing rays in the 3D scene. 0 turns it off.",
+        g_cvarOcclusion, 0, 100);
+    control(left, UI_CONTROL_NUMBER, es ? "RADIO" : "Radius",
+        es ? "Hasta qué distancia tapa la geometría." : "How far geometry occludes.",
+        g_cvarOcclusionRadius, 10, 300);
+    control(left, UI_CONTROL_NUMBER, es ? "RAYOS DE OCLUSIÓN" : "Occlusion rays",
+        es ? "Más rayos reducen el grano y cuestan más GPU." : "More rays mean less grain and more GPU cost.",
+        g_cvarOcclusionRays, 1, 24);
     svc_ui->pane_add_section(mod_ctx, left, es ? "AJUSTE FINO" : "Fine tuning");
     control(left, UI_CONTROL_NUMBER, es ? "BIAS" : "Bias",
         es ? "Súbelo si las superficies muestran manchas oscuras." : "Raise it if surfaces show dark speckles.",
@@ -76,6 +89,9 @@ inline ModResult tab_2(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
     control(left, UI_CONTROL_NUMBER, es ? "LUCES DINÁMICAS (%)" : "Dynamic lights (%)",
         es ? "Antorchas y efectos iluminan la escena con sombras trazadas. 0 las desactiva." : "Torches and effects light the scene with traced shadows. 0 turns them off.",
         g_cvarLights, 0, 300);
+    control(left, UI_CONTROL_NUMBER, es ? "LUZ DE VENTANAS (%)" : "Window light (%)",
+        es ? "Las ventanas con haz de luz iluminan el interior con sombras trazadas. 0 lo desactiva." : "Windows with light shafts light the room with traced shadows. 0 turns it off.",
+        g_cvarWindows, 0, 300);
     svc_ui->pane_add_section(mod_ctx, left, es ? "LUZ INDIRECTA" : "Indirect light");
     control(left, UI_CONTROL_NUMBER, es ? "REBOTE DE LUZ (%)" : "Light bounce (%)",
         es ? "La luz rebota una vez en paredes y ropa. 0 lo desactiva." : "Light bounces once onto walls and clothes. 0 turns it off.",

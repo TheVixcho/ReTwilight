@@ -3,8 +3,10 @@
 #include "characters.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <random>
 #include <vector>
 
@@ -47,6 +49,8 @@ struct Strand {
     V3 velocity[kPoints];
     V3 point[kPoints];
     float shade;
+    V3 lastTarget[kPoints];  // fur only: where the styled shape was at the last step
+    bool moved = false;
     float freedom;
 };
 
@@ -187,6 +191,57 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
         }
     }
 
+    // The coat shows on top: back, neck and flanks. No strands on the muzzle, belly or legs.
+    float low = 1e30f, high = -1e30f, rear = 1e30f, front = -1e30f;
+    // The mane: top of the neck, with longer and looser tufts than the rest of the coat.
+    const auto mane = [&](V3 p) {
+        const float along = (dot(p, forward) - rear) / std::max(front - rear, 1.0f);
+        return p.y > low + 0.66f * (high - low) && along > 0.5f && along < 0.82f;
+    };
+    // The tail: the rearmost part above the paws, bushy all around.
+    const auto tail = [&](V3 p) {
+        const float along = (dot(p, forward) - rear) / std::max(front - rear, 1.0f);
+        return p.y > low + 0.25f * (high - low) && along < 0.2f;
+    };
+    if (fur) {
+        for (const Face& f : faces) {
+            for (const V3 p : {f.a, f.b, f.c}) {
+                low = std::min(low, p.y);
+                high = std::max(high, p.y);
+                rear = std::min(rear, dot(p, forward));
+                front = std::max(front, dot(p, forward));
+            }
+        }
+        // Faces near the top must point up; flip everything if the winding says otherwise.
+        float upward = 0;
+        for (const Face& f : faces) {
+            if ((f.a.y + f.b.y + f.c.y) / 3.0f > low + 0.7f * (high - low)) {
+                upward += f.out.y;
+            }
+        }
+        total = 0;
+        for (size_t i = 0; i < faces.size(); ++i) {
+            Face& f = faces[i];
+            if (upward < 0) {
+                f.out = f.out * -1.0f;
+            }
+            const V3 middle = (f.a + f.b + f.c) * (1.0f / 3.0f);
+            const bool wanted = tail(middle) ||
+                (middle.y > low + 0.42f * (high - low) && f.out.y > -0.25f &&
+                    dot(middle, forward) < front - 0.2f * (front - rear));
+            const float size = length(V3{(f.b - f.a).y * (f.c - f.a).z - (f.b - f.a).z * (f.c - f.a).y,
+                (f.b - f.a).z * (f.c - f.a).x - (f.b - f.a).x * (f.c - f.a).z,
+                (f.b - f.a).x * (f.c - f.a).y - (f.b - f.a).y * (f.c - f.a).x}) * 0.5f;
+            const float density = tail(middle) ? 2.0f :
+                (mane(middle) ? 1.8f : 1.0f) * (0.3f + 0.7f * std::max(f.out.y, 0.0f));
+            total += wanted ? size * density : 0.0f;
+            area[i] = total;
+        }
+        if (total <= 0) {
+            return;
+        }
+    }
+
     float upright_u = 0, upright_v = 0;
     for (const Face& f : faces) {
         upright_u += std::fabs(f.along_u.y);
@@ -231,9 +286,14 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
         const V3 offset = root - center;
         const float ahead = dot(offset, forward);
         const auto ramp = [](float x) { return std::clamp(x, 0.0f, 1.0f); };
-        s.freedom = fur ? 0.0f :
+        s.freedom = fur ? 0.6f :
                           ramp((ahead - 4.0f) / 3.0f) * ramp((10.0f - offset.y) / 4.0f);
-        const float segment = strandLength * (0.7f + 0.6f * random(rng)) /
+        const bool inMane = fur && mane(root);
+        if (inMane) {
+            s.freedom = 0.9f;
+        }
+        const bool inTail = fur && tail(root);
+        const float segment = strandLength * (inMane ? 2.0f : inTail ? 1.6f : 1.0f) * (0.7f + 0.6f * random(rng)) /
             static_cast<float>(kPoints - 1);
         Mtx m;
         characters::draw_matrix(model, s.corner[0].matrix, m);
@@ -251,9 +311,22 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
             const V3 wanted = surface + comb * segment;
             if (fur) {
                 const V3 back = forward * -1.0f;
-                const V3 along = normalize(back - normal * dot(back, normal) + down * 0.4f);
-                point = point + normalize(along + normal * (0.45f * (1.0f - t)) + down * (0.25f * t) +
-                                          jitter * 0.3f) * segment;
+                // Run along the direction the fur is painted (the blades of the mane), not across
+                // it: whichever texture axis points most toward the tail.
+                const Face& skin = faces[index];
+                V3 axis = std::fabs(dot(skin.along_u, back)) > std::fabs(dot(skin.along_v, back)) ?
+                              skin.along_u :
+                              skin.along_v;
+                if (dot(axis, back) < 0) {
+                    axis = axis * -1.0f;
+                }
+                if (std::fabs(dot(axis, back)) < 0.3f) {
+                    axis = back;
+                }
+                const V3 along = normalize(axis - normal * dot(axis, normal) + down * 0.2f);
+                const float lift = inTail ? 0.4f : 0.18f;
+                point = point + normalize(along + normal * (lift * (1.0f - t)) + down * (0.15f * t) +
+                                          jitter * 0.08f) * segment;
                 surface = root;
             } else {
                 float best = 1e30f;
@@ -279,6 +352,27 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
     }
 
     if (fur) {
+        // Neighbouring strands meet at their tips, forming pointed locks of fur.
+        std::map<std::array<int, 3>, size_t> locksByCell;
+        for (size_t i = 0; i < hair.strands.size(); ++i) {
+            Strand& s = hair.strands[i];
+            const V3 root = s.point[0];
+            const std::array<int, 3> cell{static_cast<int>(std::floor(root.x / 5.0f)),
+                static_cast<int>(std::floor(root.y / 5.0f)),
+                static_cast<int>(std::floor(root.z / 5.0f))};
+            const auto [at, leads] = locksByCell.emplace(cell, i);
+            if (leads) {
+                continue;
+            }
+            const Strand& lead = hair.strands[at->second];
+            Mtx m;
+            characters::draw_matrix(model, s.corner[0].matrix, m);
+            for (int k = 1; k < kPoints; ++k) {
+                const float t = static_cast<float>(k) / (kPoints - 1);
+                s.point[k] = s.point[k] + (lead.point[k] - s.point[k]) * (0.75f * t);
+                s.rest[k] = rotate_inverse(m, s.point[k] - root);
+            }
+        }
         return;
     }
     constexpr float kReach = 2.6f;
@@ -373,6 +467,42 @@ inline void simulate(Hair& hair, const Settings& settings, float elapsed) {
         const float spring = settings.stiffness * (0.7f - 0.42f * s.freedom);
         const float damping = 0.86f;
         s.point[0] = root;
+        if (hair.fur) {
+            // One pendulum per strand: the tip is simulated and the whole lock turns about its
+            // root, so there is no joint or crease along it.
+            constexpr int tip = kPoints - 1;
+            const V3 rest = rotate(m, s.rest[tip]);
+            const float reach = length(rest) * 0.8f;
+            const V3 target = root + rest;
+            V3 velocity = s.velocity[tip];
+            V3 offset = s.offset[tip];
+            if (steps > 0) {
+                const V3 travel = target - s.lastTarget[tip];
+                if (s.moved && length(travel) < 80.0f) {
+                    offset = offset - travel * 0.55f;
+                }
+                s.lastTarget[tip] = target;
+                s.moved = true;
+            }
+            const V3 pull = wind * 2.5f + V3{0.0f, -0.1f, 0.0f};
+            for (int step = 0; step < steps; ++step) {
+                velocity = (velocity - offset * (spring * 0.9f) + pull) * 0.9f;
+                offset = offset + velocity;
+            }
+            const float distance = length(offset);
+            if (distance > reach) {
+                offset = offset * (reach / distance);
+                velocity = velocity * 0.6f;
+            }
+            s.velocity[tip] = velocity;
+            s.offset[tip] = offset;
+            for (int k = 1; k < kPoints; ++k) {
+                const float t = static_cast<float>(k) / tip;
+                const V3 styled = rotate(m, s.rest[k]);
+                s.point[k] = root + normalize(styled + offset * t) * length(styled);
+            }
+            continue;
+        }
         for (int k = 1; k < kPoints; ++k) {
             const float t = static_cast<float>(k) / (kPoints - 1);
             V3 velocity = s.velocity[k];

@@ -96,7 +96,8 @@ inline void transform(const MtxP m, const Vec& p, float out[3]) {
 
 // Calls visit(a, b, c) for every visible triangle of the model, skinned on the CPU.
 template <typename F>
-void for_each_triangle(J3DModel* model, F&& visit, const std::vector<J3DShape*>* only = nullptr) {
+void for_each_triangle(J3DModel* model, F&& visit, const std::vector<J3DShape*>* only = nullptr,
+    bool include_hidden = false) {
     J3DModelData* modelData = model->getModelData();
     J3DVertexData& vertices = modelData->getVertexData();
     const void* positions = model->getVertexBuffer()->getCurrentVtxPos();
@@ -111,7 +112,8 @@ void for_each_triangle(J3DModel* model, F&& visit, const std::vector<J3DShape*>*
     std::vector<bool> valid;
     for (u16 s = 0; s < modelData->getShapeNum(); ++s) {
         J3DShape* shape = modelData->getShapeNodePointer(s);
-        if (shape->checkFlag(J3DShpFlag_Visible) || shape->checkFlag(J3DShpFlag_Hidden)) {
+        if (!include_hidden &&
+            (shape->checkFlag(J3DShpFlag_Visible) || shape->checkFlag(J3DShpFlag_Hidden))) {
             continue;
         }
         if (only != nullptr && std::find(only->begin(), only->end(), shape) == only->end()) {

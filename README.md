@@ -109,7 +109,7 @@ See [docs/SETTINGS.md](docs/SETTINGS.md) or [docs/AJUSTES.md](docs/AJUSTES.md).
 
 - Only tested in game on Linux x86_64. Builds for other platforms are unverified.
 - The RT cores mode only works on Linux.
-- The wolf's fur is untested and may crash the game.
+- The wolf's fur is still being tuned; the mane can look feathery.
 - No extra strands with the Zora armor.
 - Bounce light is grainy.
 - GPU performance has not been measured.
