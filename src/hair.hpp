@@ -67,6 +67,7 @@ struct Hair {
     size_t builtCount = 0;
     size_t builtLocks = 0;
     float builtLength = 0;
+    float builtMane = 0;
     float accumulator = 0;
 };
 
@@ -124,13 +125,14 @@ inline V3 closest_point(V3 p, V3 a, V3 b, V3 c) {
 
 // Scatters strands over the game's hair mesh and keeps a few locks (all strands for fur).
 inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& shapes, bool fur,
-    V3 forward, size_t count, size_t locks, float strandLength) {
+    V3 forward, size_t count, size_t locks, float strandLength, float maneHeight = 0.0f) {
     hair = {};
     hair.model = model;
     hair.fur = fur;
     hair.builtCount = count;
     hair.builtLocks = locks;
     hair.builtLength = strandLength;
+    hair.builtMane = maneHeight;
 
     struct Source {
         characters::Vertex v[3];
@@ -194,9 +196,14 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
     // The coat shows on top: back, neck and flanks. No strands on the muzzle, belly or legs.
     float low = 1e30f, high = -1e30f, rear = 1e30f, front = -1e30f;
     // The mane: top of the neck, with longer and looser tufts than the rest of the coat.
+    const V3 aside{forward.z, 0.0f, -forward.x};
+    float left = 1e30f, right = -1e30f;
     const auto mane = [&](V3 p) {
         const float along = (dot(p, forward) - rear) / std::max(front - rear, 1.0f);
-        return p.y > low + 0.66f * (high - low) && along > 0.5f && along < 0.82f;
+        // Only the ridge along the middle: the sides of the neck are ordinary short coat.
+        const float off = std::fabs(dot(p, aside) - (left + right) * 0.5f);
+        return p.y > low + 0.72f * (high - low) && along > 0.58f && along < 0.82f &&
+               off < (right - left) * 0.255f;
     };
     // The tail: the rearmost part above the paws, bushy all around.
     const auto tail = [&](V3 p) {
@@ -210,6 +217,8 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
                 high = std::max(high, p.y);
                 rear = std::min(rear, dot(p, forward));
                 front = std::max(front, dot(p, forward));
+                left = std::min(left, dot(p, aside));
+                right = std::max(right, dot(p, aside));
             }
         }
         // Faces near the top must point up; flip everything if the winding says otherwise.
@@ -233,7 +242,7 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
                 (f.b - f.a).z * (f.c - f.a).x - (f.b - f.a).x * (f.c - f.a).z,
                 (f.b - f.a).x * (f.c - f.a).y - (f.b - f.a).y * (f.c - f.a).x}) * 0.5f;
             const float density = tail(middle) ? 2.0f :
-                (mane(middle) ? 1.8f : 1.0f) * (0.3f + 0.7f * std::max(f.out.y, 0.0f));
+                (mane(middle) ? 2.5f : 1.0f) * (0.3f + 0.7f * std::max(f.out.y, 0.0f));
             total += wanted ? size * density : 0.0f;
             area[i] = total;
         }
@@ -293,7 +302,7 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
             s.freedom = 0.9f;
         }
         const bool inTail = fur && tail(root);
-        const float segment = strandLength * (inMane ? 2.0f : inTail ? 1.6f : 1.0f) * (0.7f + 0.6f * random(rng)) /
+        const float segment = strandLength * (inMane ? 2.0f : inTail ? 1.6f : fur ? 0.3f : 1.0f) * (0.7f + 0.6f * random(rng)) /
             static_cast<float>(kPoints - 1);
         Mtx m;
         characters::draw_matrix(model, s.corner[0].matrix, m);
@@ -346,7 +355,13 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
                 point.y = std::max(point.y, bottom - 0.2f);
             }
             s.point[k] = point;
-            s.rest[k] = rotate_inverse(m, point - root);
+            if (inMane) {
+                // Raised so it covers the model's own tufts. Their normals face either way, so
+                // the lift also leans upwards.
+                const V3 up = normalize(faces[index].out * 0.5f + V3{0.0f, 1.0f, 0.0f});
+                s.point[k] = point + up * (maneHeight * std::sqrt(t));
+            }
+            s.rest[k] = rotate_inverse(m, s.point[k] - root);
             s.home[k] = rotate_inverse(m, surface - root);
         }
     }

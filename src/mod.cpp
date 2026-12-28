@@ -127,6 +127,7 @@ ConfigVarHandle g_cvarOcclusionRadius = 0;
 ConfigVarHandle g_cvarOcclusionRays = 0;
 ConfigVarHandle g_cvarWindows = 0;
 ConfigVarHandle g_cvarSoftShadows = 0;
+ConfigVarHandle g_cvarManeHeight = 0;
 
 hair::Hair g_hair;
 
@@ -823,19 +824,22 @@ void update_hair(const CameraInfo& camera) {
     const size_t strands = target.fur ? quality.coat : 9000;
     const float strandLength =
         static_cast<float>(get_int(g_cvarHairLength, 66)) / 10.0f;
+    const float maneHeight =
+        static_cast<float>(std::clamp<int64_t>(get_int(g_cvarManeHeight, 115), 0, 300)) / 10.0f;
     static auto last = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
     const float elapsed = std::chrono::duration<float>(now - last).count();
     last = now;
     if (g_hair.model != model || g_hair.fur != target.fur || g_hair.builtCount != strands ||
-        g_hair.builtLength != strandLength || g_hair.builtLocks != quality.locks)
+        g_hair.builtLength != strandLength || g_hair.builtLocks != quality.locks ||
+        g_hair.builtMane != maneHeight)
     {
         const float angle = static_cast<float>(daAlink_getAlinkActorClass()->shape_angle.y) *
             (3.14159265f / 32768.0f);
         const hair::V3 forward{std::sin(angle), 0.0f, std::cos(angle)};
         hair::build(
             g_hair, model, target.shapes, target.fur, forward, strands, quality.locks,
-            strandLength);
+            strandLength, maneHeight);
         char message[96];
         std::snprintf(message, sizeof(message), "hair: %zu strands", g_hair.strands.size());
         svc_log->info(mod_ctx, message);
@@ -1122,6 +1126,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_var("occlusion", CONFIG_VAR_INT, 0, g_cvarOcclusion) ||
         !register_var("occlusionRadius", CONFIG_VAR_INT, 80, g_cvarOcclusionRadius) ||
         !register_var("occlusionRays", CONFIG_VAR_INT, 6, g_cvarOcclusionRays) ||
+        !register_var("maneHeight", CONFIG_VAR_INT, 115, g_cvarManeHeight) ||
         !register_var("softShadows", CONFIG_VAR_BOOL, 0, g_cvarSoftShadows) ||
         !register_var("windows", CONFIG_VAR_INT, 0, g_cvarWindows) ||
         !register_var("hairQuality", CONFIG_VAR_INT, 0, g_cvarHairQuality) ||

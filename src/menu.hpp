@@ -126,6 +126,9 @@ inline ModResult tab_3(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
     control(left, UI_CONTROL_NUMBER, es ? "RIGIDEZ" : "Stiffness",
         es ? "Lo rápido que los mechones vuelven al peinado." : "How quickly the locks return to the hairstyle.",
         g_cvarHairStiffness, 0, 60);
+    control(left, UI_CONTROL_NUMBER, es ? "ALTURA DE LA MELENA" : "Mane height",
+        es ? "Levanta los mechones del cuello del lobo para que cubran los originales." : "Raises the wolf's neck locks so they cover the original ones.",
+        g_cvarManeHeight, 0, 300);
     return MOD_OK;
 }
 

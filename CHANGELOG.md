@@ -20,7 +20,7 @@ Primera versión pública. / First public release.
 - Gravedad e inercia en el pelo original (sin gorro). / Gravity and inertia on the original hair (cap off).
 - Mechones adicionales: 4 delanteros, 6 o 10 según la calidad. / Extra locks: 4 front ones, 6 or 10 by quality.
 - Brisa suave, más débil en interiores. / Gentle breeze, weaker indoors.
-- Pelaje del lobo con física: lomo, melena y cola. / Wolf fur with physics: back, mane and tail.
+- Pelaje del lobo con física: lomo, melena y cola, con altura de melena ajustable. / Wolf fur with physics: back, mane and tail, with adjustable mane height.
 - Calidad / Quality: 0 original, 1 solo física / physics only, 2 muy baja / very low, 3 media / medium, 4 alta / high.
 
 ### Problemas conocidos / Known issues
