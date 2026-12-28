@@ -1,4 +1,3 @@
-// World-space triangles of animated J3D models, skinned on the CPU for the ray tracing BVH.
 #pragma once
 
 #include "JSystem/J3DGraphAnimator/J3DModel.h"
@@ -18,7 +17,7 @@
 
 namespace characters {
 
-// Decodes one model-space position. Vertex arrays are already native endian on PC.
+// Decodes one model-space vertex position.
 inline bool read_position(const J3DVertexData& data, const void* array, u32 index, Vec& out) {
     const u32 stride = data.getVtxArrStride(GX_VA_POS);
     if (index >= data.getVtxArrNum(GX_VA_POS)) {
@@ -40,13 +39,12 @@ inline bool read_position(const J3DVertexData& data, const void* array, u32 inde
 }
 
 struct Vertex {
-    Vec local;     // model space
-    u16 matrix;    // draw matrix index
+    Vec local;
+    u16 matrix;
     float world[3];
-    float uv[2];  // first texture coordinate, zero when the model has none
+    float uv[2];
 };
 
-// Texture coordinates show which way the painted hair runs.
 inline void read_uv(const J3DVertexData& data, u32 index, float out[2]) {
     const void* array = data.getVtxTexCoordArray(0);
     if (array == nullptr || index >= data.getVtxArrNum(GX_VA_TEX0)) {
@@ -71,8 +69,7 @@ inline void read_uv(const J3DVertexData& data, u32 index, float out[2]) {
     }
 }
 
-// Between game ticks Dusklight draws a smoothed pose. Return that one, so whatever is built from
-// the matrices stays glued to the animation on screen.
+// Returns the interpolated pose Dusklight draws between game ticks.
 inline void presented(MtxP source, Mtx out) {
     if (!dusk::interp::is_presentation_active() || !dusk::interp::lookup_replacement(source, out)) {
         std::memcpy(out, source, sizeof(Mtx));
@@ -82,7 +79,6 @@ inline void presented(MtxP source, Mtx out) {
 inline void draw_matrix(J3DModel* model, u16 drawIndex, Mtx out) {
     J3DModelData* data = model->getModelData();
     const u16 index = data->getDrawMtxIndex(drawIndex);
-    // Joint and weight envelope matrices are both model-to-world.
     presented(data->getDrawMtxFlag(drawIndex) == 0 ? model->getAnmMtx(index) :
                                                      model->getWeightAnmMtx(index),
         out);
@@ -94,7 +90,7 @@ inline void transform(const MtxP m, const Vec& p, float out[3]) {
     }
 }
 
-// Calls visit(a, b, c) for every visible triangle of the model in its current pose.
+// Calls visit(a, b, c) for every visible triangle of the model, skinned on the CPU.
 template <typename F>
 void for_each_triangle(J3DModel* model, F&& visit, const std::vector<J3DShape*>* only = nullptr) {
     J3DModelData* modelData = model->getModelData();
@@ -103,7 +99,6 @@ void for_each_triangle(J3DModel* model, F&& visit, const std::vector<J3DShape*>*
     if (positions == nullptr) {
         positions = vertices.getVtxPosArray();
     }
-    // CPU-skinned buffers hold already transformed data in another layout; not handled.
     if (positions == nullptr || model->isCpuSkinningOn()) {
         return;
     }
@@ -113,7 +108,7 @@ void for_each_triangle(J3DModel* model, F&& visit, const std::vector<J3DShape*>*
     for (u16 s = 0; s < modelData->getShapeNum(); ++s) {
         J3DShape* shape = modelData->getShapeNodePointer(s);
         if (shape->checkFlag(J3DShpFlag_Visible) || shape->checkFlag(J3DShpFlag_Hidden)) {
-            continue;  // "Visible" is the flag hide() sets
+            continue;
         }
         if (only != nullptr && std::find(only->begin(), only->end(), shape) == only->end()) {
             continue;
@@ -182,6 +177,7 @@ void for_each_triangle(J3DModel* model, F&& visit, const std::vector<J3DShape*>*
     }
 }
 
+// Adds the model's posed triangles to the ray tracing list.
 inline void append_model(J3DModel* model, std::vector<Tri>& out) {
     for_each_triangle(model, [&out](const Vertex& a, const Vertex& b, const Vertex& c) {
         Tri tri;
@@ -194,4 +190,4 @@ inline void append_model(J3DModel* model, std::vector<Tri>& out) {
     });
 }
 
-}  // namespace characters
+}

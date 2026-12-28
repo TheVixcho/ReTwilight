@@ -1,5 +1,3 @@
-// Gravity and inertia on the hair joints of Link's own model, so the real hairstyle moves (and the
-// strands with it, since they are skinned from that mesh). The game leaves them rigid without cap.
 #pragma once
 
 #include "hair.hpp"
@@ -13,7 +11,7 @@ using hair::V3;
 constexpr int kMaxJoints = 16;
 
 struct Joint {
-    V3 angle;  // rotation vector applied on top of the animated pose
+    V3 angle;
     V3 speed;
     V3 position;
     V3 motion;
@@ -26,7 +24,7 @@ struct State {
     J3DJointCallBack previous[kMaxJoints] = {};
     Joint joint[kMaxJoints];
     float strength = 1.0f;
-    V3 wind;  // small constant lean
+    V3 wind;
     float time = 0;
     int calls = 0;
 };
@@ -36,7 +34,6 @@ inline V3 cross(V3 a, V3 b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 
-// Rotates the basis of m by the rotation vector, keeping the joint's own position as pivot.
 inline void rotate_about_joint(Mtx m, V3 rotation) {
     const float angle = hair::length(rotation);
     if (angle < 1e-4f) {
@@ -53,7 +50,7 @@ inline void rotate_about_joint(Mtx m, V3 rotation) {
     }
 }
 
-// Runs once per game tick (30 Hz) while the game poses the model.
+// Gravity, inertia and wind on one hair joint of Link's model, once per game tick.
 inline void swing(J3DModel* model, int index) {
     Joint& joint = g_state.joint[index];
     Mtx m;
@@ -70,14 +67,12 @@ inline void swing(J3DModel* model, int index) {
     V3 acceleration = motion - joint.motion;
     joint.position = position;
     joint.motion = motion;
-    const float strongest = 1.5f;  // units per tick per tick; a hard stop, not a teleport
+    const float strongest = 1.5f;
     const float size = hair::length(acceleration);
     if (size > strongest) {
         acceleration = acceleration * (strongest / size);
     }
 
-    // Upright, the hair hangs along the head's own down axis (Y runs down the neck). Gravity and
-    // the head's acceleration pull it elsewhere as soon as Link leans, looks down or rolls.
     const V3 rest = hair::normalize({head[0][1], head[1][1], head[2][1]});
     const float g = 980.0f / (30.0f * 30.0f);
     const V3 pull = hair::normalize(V3{0, -g, 0} - acceleration * 0.6f);
@@ -86,7 +81,6 @@ inline void swing(J3DModel* model, int index) {
     V3 target;
     if (sine > 1e-4f) {
         float angle = std::atan2(sine, hair::dot(rest, pull));
-        // The side locks in front are the longest and loosest.
         const float freedom = index >= 4 ? 0.6f : 0.4f;
         angle = std::min(angle * freedom * g_state.strength, 0.75f);
         target = axis * (angle / sine);
@@ -94,7 +88,6 @@ inline void swing(J3DModel* model, int index) {
     const float gust = std::sin(g_state.time * 2.1f + index) * std::sin(g_state.time * 0.9f);
     target = target + cross(V3{0, -1, 0}, g_state.wind) * (0.6f + 0.4f * gust);
 
-    // Heavy damping: follows the motion with a slight lag, without bouncing around.
     joint.speed = (joint.speed + (target - joint.angle) * 0.22f) * 0.62f;
     joint.angle = joint.angle + joint.speed;
 
@@ -119,8 +112,8 @@ inline int callback(J3DJoint* joint, int timing) {
     return 1;
 }
 
+// Restores the original joint callbacks.
 inline void detach(J3DModel* current) {
-    // Only touch the model data if it is still the one Link is wearing.
     if (g_state.data != nullptr && current != nullptr && current->getModelData() == g_state.data) {
         for (int i = 1; i < kMaxJoints && i < g_state.data->getJointNum(); ++i) {
             J3DJoint* joint = g_state.data->getJointNodePointer(i);
@@ -133,7 +126,7 @@ inline void detach(J3DModel* current) {
     g_state.model = nullptr;
 }
 
-// Call every frame; the game resets the callbacks when it rebuilds Link.
+// Hooks the joint callbacks. Call every frame: the game resets them.
 inline void attach(J3DModel* model) {
     J3DModelData* data = model->getModelData();
     if (g_state.data != data) {
@@ -153,4 +146,4 @@ inline void attach(J3DModel* model) {
     }
 }
 
-}  // namespace hair_joints
+}

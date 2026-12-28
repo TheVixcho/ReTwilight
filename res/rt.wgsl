@@ -1,16 +1,13 @@
-// Ray-traced sun/moon shadows: one world-space ray (or a small cone of rays) per pixel against a
-// BVH of the game's collision geometry. Composited with multiply blending before translucents.
-
 struct Uniforms {
     world_from_proj: mat4x4f,
     world_from_view: mat4x4f,
     dir_to_light: vec3f,
     strength: f32,
     bias: f32,
-    softness: f32,  // tangent of the light cone half angle
+    softness: f32,
     samples: u32,
-    debug_mode: u32,  // 0 = shadows, 1 = factor, 2 = geometry, 3 = occluders
-    min_distance: f32,  // shadow rays ignore closer hits (collision vs. visible mesh mismatch)
+    debug_mode: u32,
+    min_distance: f32,
     light_count: u32,
     reflection_strength: f32,
     bounce_strength: f32,
@@ -90,6 +87,7 @@ fn hit_triangle(index: u32, origin: vec3f, dir: vec3f) -> f32 {
     return dot(tri.e2.xyz, q) * inv_det;
 }
 
+// Stack-based BVH traversal; any_hit stops at the first occluder.
 fn trace(origin: vec3f, dir: vec3f, t_min: f32, t_max: f32, any_hit: bool) -> Hit {
     let inv_dir = 1.0 / select(dir, vec3f(1e-8), abs(dir) < vec3f(1e-8));
     var hit = Hit(t_max, 0u, false);
@@ -114,7 +112,6 @@ fn trace(origin: vec3f, dir: vec3f, t_min: f32, t_max: f32, any_hit: bool) -> Hi
         }
         for (var i = first; i < first + count; i += 1u) {
             let t = hit_triangle(i, origin, dir);
-            // Character triangles are the visible mesh itself, so they need almost no offset.
             let near = select(t_min, min(t_min, 3.0), triangles[i].v0.w > 0.5);
             if t > near && t < hit.t {
                 hit = Hit(t, i, true);
@@ -143,6 +140,7 @@ struct Surface {
     valid: bool,
 }
 
+// World position and normal of a screen pixel.
 fn surface_at(position: vec2f) -> Surface {
     let size = vec2f(textureDimensions(scene_depth));
     let texel = vec2i(position);
@@ -156,7 +154,7 @@ fn surface_at(position: vec2f) -> Surface {
     return Surface(unproject(position / size, depth), normal, true);
 }
 
-// Dynamic point lights with traced shadows. Blended as scene * (1 + output).
+// Point lights with traced shadows. Blended as scene * (1 + output).
 fn lights_at_pixel(position: vec4f) -> vec4f {
     let surface = surface_at(position.xy);
     var sum = vec3f(0.0);
@@ -170,13 +168,11 @@ fn lights_at_pixel(position: vec4f) -> vec4f {
                 continue;
             }
             let dir = to_light / distance;
-            // Slight wrap so cloth and skin catch some light at grazing angles.
             let facing = (dot(surface.normal, dir) + 0.25) / 1.25;
             if facing <= 0.0 {
                 continue;
             }
             let falloff = 1.0 - distance / light.radius;
-            // Stop short of the source: lights often sit inside the model that emits them.
             if trace(origin, dir, uniforms.min_distance, distance - 60.0, true).found {
                 continue;
             }
@@ -191,7 +187,7 @@ fn fs_lights(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return lights_at_pixel(position);
 }
 
-// Material code of the collision floor under a surface point, or 0 when there is none there.
+// Collision material of the floor under a point, or 0.
 fn floor_material(world: vec3f) -> u32 {
     let hit = trace(world + vec3f(0.0, 30.0, 0.0), vec3f(0.0, -1.0, 0.0), 0.0, 60.0, false);
     if !hit.found {
@@ -200,8 +196,7 @@ fn floor_material(world: vec3f) -> u32 {
     return u32(triangles[hit.triangle].e1.w);
 }
 
-// Reflections on floors. The hit is found in the BVH; its color is read back from the screen, so
-// anything off screen or hidden is left alone.
+// Floor reflections: traced hit, color taken from the screen.
 @fragment
 fn fs_reflect(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let surface = surface_at(position.xy);
@@ -228,7 +223,6 @@ fn fs_reflect(@builtin(position) position: vec4f) -> @location(0) vec4f {
     }
     let texel = vec2i(uv * size);
     let seen = unproject(uv, textureLoad(scene_depth, texel, 0).r);
-    // The visible pixel must be about where the ray hit, or something else is in front.
     if distance(seen, point) > 60.0 + hit.t * 0.08 {
         return vec4f(0.0);
     }
@@ -237,7 +231,6 @@ fn fs_reflect(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return vec4f(textureLoad(scene_color, texel, 0).rgb, fresnel * edge * uniforms.reflection_strength);
 }
 
-// Where a world position lands on screen, if that is what the camera actually sees there.
 struct Seen {
     color: vec3f,
     valid: bool,
@@ -260,7 +253,6 @@ fn seen_color(point: vec3f, tolerance: f32) -> Seen {
     return Seen(textureLoad(scene_color, texel, 0).rgb, true);
 }
 
-// Unshadowed point light arriving at a ray hit, for hits that are off screen.
 fn light_at(point: vec3f, normal: vec3f) -> vec3f {
     var sum = vec3f(0.0);
     for (var i = 0u; i < uniforms.light_count; i += 1u) {
@@ -275,8 +267,7 @@ fn light_at(point: vec3f, normal: vec3f) -> vec3f {
     return sum;
 }
 
-// One bounce of indirect light: what the surroundings throw back onto walls, floors and clothes.
-// Blended as scene * (1 + output).
+// One bounce of indirect light. Blended as scene * (1 + output).
 fn bounce_at_pixel(position: vec4f) -> vec4f {
     let surface = surface_at(position.xy);
     if !surface.valid {
@@ -289,7 +280,6 @@ fn bounce_at_pixel(position: vec4f) -> vec4f {
     let rotation = hash(position.xy) * 6.2831853;
     var sum = vec3f(0.0);
     for (var i = 0u; i < uniforms.bounce_rays; i += 1u) {
-        // Cosine-weighted golden spiral over the hemisphere.
         let u = (f32(i) + 0.5) / f32(uniforms.bounce_rays);
         let r = sqrt(u);
         let phi = f32(i) * 2.3999632 + rotation;
@@ -308,7 +298,6 @@ fn bounce_at_pixel(position: vec4f) -> vec4f {
         var radiance = light_at(point + n * uniforms.bias, n) * 0.5;
         let seen = seen_color(point, 60.0 + hit.t * 0.1);
         if seen.valid {
-            // Bright surfaces (lamps, flames, attacks) throw back far more than dim ones.
             radiance += seen.color * (0.5 + 1.5 * seen.color);
         }
         sum += radiance * (1.0 - hit.t / 900.0);
@@ -321,6 +310,7 @@ fn fs_bounce(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return bounce_at_pixel(position);
 }
 
+// Sun/moon shadows and debug views. Composited with multiply blending.
 @fragment
 fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let size = vec2f(textureDimensions(scene_depth));
@@ -329,7 +319,6 @@ fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let depth = textureLoad(scene_depth, texel, 0).r;
 
     if uniforms.debug_mode == 2u {
-        // Primary rays through the collision BVH: shows what the shadow rays can actually see.
         let origin = unproject(uv, 1.0);
         let dir = normalize(unproject(uv, 0.5) - origin);
         let hit = trace(origin, dir, 0.0, 1e6, false);
@@ -353,7 +342,6 @@ fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
         if !surface.valid || surface.normal.y < 0.97 {
             return vec4f(0.0, 0.0, 0.0, 1.0);
         }
-        // 1 red, 2 green, 3 blue, 4 yellow, 5 magenta, 6 cyan, 7 white, then dimmer.
         let code = floor_material(surface.world);
         if code == 0u {
             return vec4f(0.15, 0.15, 0.15, 1.0);
@@ -365,7 +353,6 @@ fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
         return vec4f(palette[(code - 1u) % 7u] * scale, 1.0);
     }
 
-    // Reversed Z: 0 is the far plane (sky).
     if depth <= 0.0 {
         return vec4f(1.0);
     }
@@ -379,7 +366,6 @@ fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     }
 
     if uniforms.debug_mode == 3u {
-        // Occluder diagnosis: red = hit under 50 units, green = a wall far away, blue = other.
         let hit = trace(world + normal * uniforms.bias, uniforms.dir_to_light,
             uniforms.min_distance, 1e5, false);
         if !hit.found {
@@ -397,7 +383,6 @@ fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     }
 
     var lit = 1.0;
-    // Surfaces facing away from the light are already dark in the game's own shading.
     let facing = dot(normal, uniforms.dir_to_light);
     if facing > 0.0 {
         let origin = world + normal * uniforms.bias;
@@ -408,7 +393,6 @@ fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
         let rotation = hash(position.xy) * 6.2831853;
         var blocked = 0u;
         for (var i = 0u; i < uniforms.samples; i += 1u) {
-            // Golden-angle spiral over the light disc.
             let r = sqrt((f32(i) + 0.5) / f32(uniforms.samples)) * uniforms.softness;
             let phi = f32(i) * 2.3999632 + rotation;
             var dir = uniforms.dir_to_light;

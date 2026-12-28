@@ -1,9 +1,3 @@
-// Ray-traced sun/moon shadows for Dusklight.
-//
-// Game thread: gather the collision triangles of everything registered in the game's background
-// collision system, build a BVH when they change, and queue a fullscreen draw.
-// Render thread: upload the BVH and trace shadow rays in the fragment shader (res/rt.wgsl).
-
 #include "global.h"
 
 #include "d/d_com_inf_game.h"
@@ -89,7 +83,6 @@ struct Uniforms {
 };
 static_assert(sizeof(Uniforms) % 16 == 0);
 
-// Pipelines, in the order they are drawn.
 enum Pass { kShadows, kReflections, kLights, kBounce, kDebug, kPassCount };
 
 struct DrawPayload {
@@ -119,19 +112,18 @@ ConfigVarHandle g_cvarHairLength = 0;
 ConfigVarHandle g_cvarHairStiffness = 0;
 ConfigVarHandle g_cvarHairWind = 0;
 ConfigVarHandle g_cvarLanguage = 0;
-ConfigVarHandle g_cvarTracer = 0;  // 0 shaders, 1 RT cores
+ConfigVarHandle g_cvarTracer = 0;
 ConfigVarHandle g_cvarHairBounce = 0;
 
-hair::Hair g_hair;  // game thread
+hair::Hair g_hair;
 
 struct HairQuality {
-    size_t locks;    // realistic locks on Link's head
-    size_t coat;     // strands of the wolf's fur
+    size_t locks;
+    size_t coat;
     float width;
-    bool shadows;    // traced shadows from the loose locks
-    bool physics;    // gravity and inertia on the real hair
+    bool shadows;
+    bool physics;
 };
-// 0 original, 1 physics only, 2 very low (front locks), 3 medium, 4 high.
 constexpr HairQuality kHairQuality[] = {{0, 0, 0.0f, false, false}, {0, 0, 0.0f, false, true},
     {4, 1000, 0.15f, false, true}, {6, 2000, 0.14f, false, true}, {10, 4500, 0.12f, true, true}};
 
@@ -142,25 +134,22 @@ DEFINE_HOOK(&mDoExt_modelEntryDL, ModelEntry);
 DEFINE_HOOK(&dDlst_shadowControl_c::imageDraw, GameShadowImageDraw);
 DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
 
-// Models submitted since the last trace. Game thread only.
 std::vector<J3DModel*> g_models;
 Bvh g_world;
 Bvh g_characters;
 int g_framesWithoutModels = 0;
-bool g_tracing = false;  // shadows were traced last frame
+bool g_tracing = false;
 
 GfxDrawTypeHandle g_drawType = 0;
 GfxStageHookHandle g_stageHook = 0;
 ResourceBuffer g_shaderSource = RESOURCE_BUFFER_INIT;
 GfxDeviceInfo g_deviceInfo = GFX_DEVICE_INFO_INIT;
 
-// Geometry handed from the game thread to the render thread.
 std::mutex g_geometryMutex;
 std::shared_ptr<const Bvh> g_pendingGeometry;
 uint64_t g_geometryHash = 0;
 bool g_hasGeometry = false;
 
-// Render thread only (and mod_shutdown).
 struct GpuState {
     WGPURenderPipeline pipeline[kPassCount] = {};
     WGPUBindGroupLayout layout[kPassCount] = {};
@@ -182,9 +171,7 @@ bool get_bool(ConfigVarHandle handle, bool fallback) {
     return svc_config->get_bool(mod_ctx, handle, &value) == MOD_OK ? value : fallback;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Geometry
-
+// Collects the triangles of the game's collision geometry (DZB and KCL formats).
 void gather_triangles(std::vector<Tri>& out) {
     dBgS& bgs = dComIfG_Bgsp();
     for (const cBgS_ChkElm& element : bgs.m_chk_element) {
@@ -193,14 +180,12 @@ void gather_triangles(std::vector<Tri>& out) {
             continue;
         }
 
-        // TP ships two collision formats. typeid only reads the object's own vtable.
         const char* type = typeid(*bg).name();
         int first = 0;
         int end = 0;
-        dBgW* dzb = nullptr;  // set for DZB, null for KCL
+        dBgW* dzb = nullptr;
         if (std::strstr(type, "dBgWKCol") != nullptr) {
             auto* kcl = static_cast<dBgWKCol*>(bg);
-            // KCL prisms are 1-based and end where the block table begins.
             const KC_PrismData* prisms = kcl->m_pkc_head->m_prism_data;
             const auto* blocks = reinterpret_cast<const KC_PrismData*>(
                 static_cast<BE(u32)*>(kcl->m_pkc_head->m_block_data));
@@ -214,11 +199,9 @@ void gather_triangles(std::vector<Tri>& out) {
             end = dzb->pm_bgd->m_t_num;
         }
 
-        // PolyInfo stores the index in 16 bits.
         end = std::min(end, 0x10000);
         cBgS_PolyInfo poly;
         for (int i = first; i < end; ++i) {
-            // Polygons the game itself excludes from shadow drawing (invisible walls and such).
             if (bg->GetShdwThrough(i)) {
                 continue;
             }
@@ -242,28 +225,27 @@ uint64_t hash_triangles(const std::vector<Tri>& tris) {
     return hash;
 }
 
+// Records every skinned model the game submits, to trace characters.
 HookAction on_model(ModContext*, void* args, void*, void*) {
     J3DModel* model = mods::arg<J3DModel*>(args, 0);
-    // More than one joint: characters and creatures, not rooms or props.
     if (model != nullptr && model->getModelData()->getJointNum() > 1 && g_models.size() < 128) {
         g_models.push_back(model);
     }
     return HOOK_CONTINUE;
 }
 
-// The game's blob shadows would double up with the traced ones.
+// Skips the game's blob shadows while characters are traced.
 HookAction on_game_shadow(ModContext*, void*, void*, void*) {
     return g_tracing && get_bool(g_cvarCharacters, false) ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
 }
 
-// Returns true when the character tree changed. Model pointers are consumed here and never kept.
+// Rebuilds the character BVH; returns true when it changed.
 bool update_characters() {
     std::sort(g_models.begin(), g_models.end());
     g_models.erase(std::unique(g_models.begin(), g_models.end()), g_models.end());
     if (!get_bool(g_cvarCharacters, false)) {
         g_models.clear();
     }
-    // Interpolated frames submit no models: keep the last pose for a few frames.
     if (g_models.empty() && (++g_framesWithoutModels < 8 || g_characters.tris.empty())) {
         return false;
     }
@@ -281,6 +263,7 @@ bool update_characters() {
     return true;
 }
 
+// Rebuilds the BVH when something changed and hands it to the render thread.
 void update_geometry() {
     static std::vector<Tri> tris;
     tris.clear();
@@ -313,9 +296,6 @@ void update_geometry() {
     g_pendingGeometry = std::move(bvh);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Render thread
-
 void release_pipelines() {
     for (int i = 0; i < kPassCount; ++i) {
         if (g_gpu.layout[i] != nullptr) {
@@ -329,6 +309,7 @@ void release_pipelines() {
     }
 }
 
+// Creates one pipeline per pass for the current render target.
 bool ensure_pipelines(const GfxRenderTargetLayout& target) {
     if (g_gpu.pipeline[kDebug] != nullptr && g_gpu.layoutKey == target.key)
     {
@@ -353,7 +334,6 @@ bool ensure_pipelines(const GfxRenderTargetLayout& target) {
             .srcFactor = WGPUBlendFactor_Zero,
             .dstFactor = WGPUBlendFactor_One},
     };
-    // Lights brighten in proportion to what is there: result = dst * src + dst.
     const WGPUBlendState addScaled{
         .color = {.operation = WGPUBlendOperation_Add,
             .srcFactor = WGPUBlendFactor_Dst,
@@ -418,6 +398,7 @@ void upload(WGPUDevice device, WGPUQueue queue, WGPUBuffer& buffer, uint64_t& ca
     wgpuQueueWriteBuffer(queue, buffer, 0, data, bytes);
 }
 
+// Render thread: uploads the BVH and draws one fullscreen ray tracing pass.
 void on_draw(
     ModContext*, const GfxDrawContext* ctx, const void* payload, size_t payloadSize, void*) {
     if (payloadSize != sizeof(DrawPayload) || !ensure_pipelines(ctx->layout)) {
@@ -442,7 +423,6 @@ void on_draw(
         g_gpu.uploaded = geometry;
     }
 
-    // Each entry point uses a subset of the bindings, and auto layouts keep only those.
     static const uint32_t kBindings[kPassCount][6] = {
         {0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4}, {0, 1, 2, 3, 4, 5},
         {0, 1, 2, 3, 4, 5}};
@@ -461,7 +441,6 @@ void on_draw(
     all[4].buffer = g_gpu.tris;
     all[4].size = geometry->tris.size() * sizeof(PackedTri);
     all[5].textureView = data.color;
-    // Only the light pass never reads the scene color (fs_main does, in its debug views).
     const uint32_t count = data.pass == kLights ? 5 : 6;
     WGPUBindGroupEntry entries[6];
     for (uint32_t i = 0; i < count; ++i) {
@@ -481,10 +460,7 @@ void on_draw(
     wgpuBindGroupRelease(group);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Game thread
-
-// World-space direction toward the sun, or the moon at night.
+// World-space direction to the sun (moon at night), fading out near the horizon.
 bool compute_light(float out[3], float& fade) {
     const float daytime = wrap_daytime(dComIfGs_getTime());
     cXyz offset = sun_moon_offset(daytime);
@@ -498,12 +474,11 @@ bool compute_light(float out[3], float& fade) {
     out[0] = offset.x / length;
     out[1] = offset.y / length;
     out[2] = offset.z / length;
-    // Fade out as the light approaches the horizon.
     fade = std::clamp((out[1] - 0.05f) / 0.15f, 0.0f, 1.0f);
     return fade > 0.0f;
 }
 
-// The game's point lights (torches, lanterns, attacks), nearest first.
+// Picks the nearest point lights of the game, plus Puppet Zelda's energy ball.
 uint32_t gather_lights(const float eye[3], PointLight out[kMaxLights]) {
     const dScnKy_env_light_c* env = dKy_getEnvlight();
     std::vector<std::pair<float, PointLight>> found;
@@ -511,8 +486,6 @@ uint32_t gather_lights(const float eye[3], PointLight out[kMaxLights]) {
         if (light == nullptr || !(light->mPow > 1.0f)) {
             return;
         }
-        // mPow is where the game's own light has all but faded (torches use 100, less than Link's
-        // height). Widened so the traced light reaches its surroundings.
         PointLight p{{light->mPosition.x, light->mPosition.y, light->mPosition.z},
             std::max(light->mPow * 4.0f, 600.0f),
             {std::max(0, int(light->mColor.r)) / 255.0f, std::max(0, int(light->mColor.g)) / 255.0f,
@@ -531,8 +504,6 @@ uint32_t gather_lights(const float eye[3], PointLight out[kMaxLights]) {
     for (const LIGHT_INFLUENCE* light : env->efplight) {
         consider(light);
     }
-    // Puppet Zelda's energy ball barely registers in the game's light list, although it is the
-    // brightest thing in the room. Give it a light of its own while it exists.
     if (auto* boss = static_cast<e_hzelda_class*>(fopAcM_SearchByName(fpcNm_E_HZELDA_e));
         boss != nullptr && boss->field_0x6e4 > 0)
     {
@@ -555,13 +526,9 @@ uint32_t gather_lights(const float eye[3], PointLight out[kMaxLights]) {
     return count;
 }
 
-// Stage names: F_SP* are open fields; dungeons and houses have a ceiling in the way of the sun.
 bool is_outdoors() {
     return std::strncmp(dComIfGp_getStartStageName(), "F_", 2) == 0;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Hair
 
 struct HairUniforms {
     float proj_from_world[16];
@@ -587,7 +554,7 @@ std::shared_ptr<const std::vector<hair::Vertex>> g_hairVertices;
 GfxDrawTypeHandle g_hairDrawType = 0;
 ResourceBuffer g_hairShader = RESOURCE_BUFFER_INIT;
 
-struct HairGpu {  // render thread
+struct HairGpu {
     WGPURenderPipeline pipeline = nullptr;
     WGPUBindGroupLayout layout = nullptr;
     uint64_t layoutKey = 0;
@@ -605,6 +572,7 @@ void release_hair_gpu() {
     g_hairGpu = {};
 }
 
+// Creates the strand pipeline; writes normals too when the target has them.
 bool ensure_hair_pipeline(const GfxRenderTargetLayout& target) {
     if (g_hairGpu.pipeline != nullptr && g_hairGpu.layoutKey == target.key) {
         return true;
@@ -673,6 +641,7 @@ bool ensure_hair_pipeline(const GfxRenderTargetLayout& target) {
     return g_hairGpu.layout != nullptr;
 }
 
+// Render thread: uploads the strand vertices and draws the hair.
 void on_draw_hair(
     ModContext*, const GfxDrawContext* ctx, const void* payload, size_t payloadSize, void*) {
     std::shared_ptr<const std::vector<hair::Vertex>> vertices;
@@ -744,14 +713,13 @@ void on_draw_hair(
     wgpuBindGroupRelease(group);
 }
 
-// Where the strands grow: the hair material of Link's head model (which also holds the cap), or
-// the whole coat of the wolf without eyes, mouth and chain.
 struct HairTarget {
     J3DModel* model = nullptr;
     bool fur = false;
     std::vector<J3DShape*> shapes;
 };
 
+// Where strands grow: Link's hair material, or the wolf's whole coat.
 HairTarget link_hair_target() {
     HairTarget target;
     daAlink_c* link = daAlink_getAlinkActorClass();
@@ -789,11 +757,11 @@ int hair_quality() {
     return static_cast<int>(std::clamp<int64_t>(get_int(g_cvarHairQuality, 0), 0, 4));
 }
 
+// Game thread: joint physics, strand build and simulation, and the hair draw.
 void update_hair(const CameraInfo& camera) {
     const HairQuality& quality = kHairQuality[hair_quality()];
     HairTarget target = link_hair_target();
     daAlink_c* wearer = daAlink_getAlinkActorClass();
-    // The physics of the real hair works on its own, with or without extra strands.
     if (quality.physics && target.model != nullptr && !target.fur &&
         get_int(g_cvarHairBounce, 100) > 0)
     {
@@ -808,7 +776,6 @@ void update_hair(const CameraInfo& camera) {
         g_hair = {};
         return;
     }
-    // Head: candidate roots to pick the locks from.
     const size_t strands = target.fur ? quality.coat : 9000;
     const float strandLength =
         static_cast<float>(get_int(g_cvarHairLength, 66)) / 10.0f * (target.fur ? 0.65f : 1.0f);
@@ -833,8 +800,6 @@ void update_hair(const CameraInfo& camera) {
     hair::Settings settings;
     settings.stiffness = static_cast<float>(get_int(g_cvarHairStiffness, 20)) / 100.0f *
         (target.fur ? 1.8f : 1.0f);
-    // A faint breeze the game does not have on the hair, on top of its own wind (the one that
-    // moves the grass). Indoors the air is almost still.
     {
         cXyz position = daAlink_getAlinkActorClass()->current.pos;
         cXyz direction(0.0f, 0.0f, 0.0f);
@@ -883,7 +848,6 @@ void update_hair(const CameraInfo& camera) {
     std::memcpy(uniforms.view_from_world, camera.view_from_world, sizeof(uniforms.view_from_world));
     std::memcpy(uniforms.eye, camera.eye, sizeof(uniforms.eye));
     uniforms.width = quality.width;
-    // Link's hair color, lit by the room's ambient look; the traced passes add shadows on top.
     uniforms.color[0] = target.fur ? 0.13f : 0.26f;
     uniforms.color[1] = target.fur ? 0.13f : 0.16f;
     uniforms.color[2] = target.fur ? 0.15f : 0.07f;
@@ -893,7 +857,6 @@ void update_hair(const CameraInfo& camera) {
         uniforms.dir_to_light[1] = 0.9f;
         uniforms.dir_to_light[2] = 0.3f;
     }
-    // Snapshot of the scene without the strands, for their color.
     GfxResolveDesc resolveDesc = GFX_RESOLVE_DESC_INIT;
     resolveDesc.color = true;
     resolveDesc.depth = true;
@@ -919,6 +882,7 @@ void update_hair(const CameraInfo& camera) {
 
 #include "rtcores.hpp"
 
+// Per-frame entry point: fills the uniforms and queues the enabled passes.
 void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
     g_tracing = false;
     if (stage->game_view == nullptr) {
@@ -946,7 +910,6 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
     resolveDesc.depth = true;
     resolveDesc.normal = true;
     GfxResolvedTargets targets = GFX_RESOLVED_TARGETS_INIT;
-    // Normals only become available from the frame after the first request.
     if (svc_gfx->resolve_pass(mod_ctx, &resolveDesc, &targets) != MOD_OK ||
         targets.depth == nullptr || targets.normal == nullptr || targets.color == nullptr)
     {
@@ -970,7 +933,6 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
             channel *= strength;
         }
     }
-    // Reflections are only tuned for polished interior floors.
     uniforms.reflection_strength =
         outdoors ? 0.0f : static_cast<float>(get_int(g_cvarReflections, 0)) / 100.0f;
     std::memcpy(uniforms.proj_from_world, camera.proj_from_world, sizeof(camera.proj_from_world));
@@ -1045,9 +1007,6 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext* stage, void*) {
     g_tracing = true;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Setup
-
 #include "menu.hpp"
 
 bool register_var(const char* name, ConfigVarType type, int64_t fallback, ConfigVarHandle& handle) {
@@ -1059,10 +1018,11 @@ bool register_var(const char* name, ConfigVarType type, int64_t fallback, Config
     return svc_config->register_var(mod_ctx, &desc, &handle) == MOD_OK;
 }
 
-}  // namespace
+}
 
 extern "C" {
 
+// Loads shaders, registers options, draw types, hooks and the menu.
 MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (svc_resource->load(mod_ctx, "rt.wgsl", &g_shaderSource) != MOD_OK) {
         return mods::set_error(error, MOD_ERROR, "failed to load rt.wgsl");
@@ -1134,6 +1094,7 @@ MOD_EXPORT ModResult mod_update(ModError*) {
     return MOD_OK;
 }
 
+// Releases GPU resources and detaches from the game.
 MOD_EXPORT ModResult mod_shutdown(ModError*) {
     rtcores::shutdown();
     release_pipelines();

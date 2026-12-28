@@ -1,6 +1,3 @@
-// Camera-facing hair ribbons. Written into scene color, depth and normals before the ray traced
-// passes, so shadows, lights and bounce apply to the strands like to any other surface.
-
 struct Uniforms {
     proj_from_world: mat4x4f,
     view_from_world: mat4x4f,
@@ -17,19 +14,20 @@ struct Uniforms {
 @group(0) @binding(2) var scene_depth: texture_2d<f32>;
 
 struct VertexIn {
-    @location(0) position: vec4f,  // xyz, along
-    @location(1) tangent: vec4f,   // xyz, side
-    @location(2) shade: vec4f,  // brightness, home xyz
-    @location(3) scalp: vec4f,  // surface normal under the strand
+    @location(0) position: vec4f,
+    @location(1) tangent: vec4f,
+    @location(2) shade: vec4f,
+    @location(3) scalp: vec4f,
 }
 
 struct VertexOut {
     @builtin(position) clip: vec4f,
     @location(0) color: vec3f,
-    @location(1) normal: vec3f,  // view space
+    @location(1) normal: vec3f,
     @location(2) solid: f32,
 }
 
+// Camera-facing hair ribbon, colored from the original hair under it.
 @vertex
 fn vs_main(input: VertexIn) -> VertexOut {
     let position = input.position.xyz;
@@ -43,8 +41,6 @@ fn vs_main(input: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.clip = uniforms.proj_from_world * vec4f(world, 1.0);
 
-    // Exactly the game's hair: the color it shows where this point rests (texture and lighting
-    // included). Points hidden from the camera fall back to a flat brown.
     var base = uniforms.color;
     out.solid = 1.0;
     let home = uniforms.proj_from_world * vec4f(input.shade.yzw, 1.0);
@@ -54,12 +50,10 @@ fn vs_main(input: VertexIn) -> VertexOut {
         if all(uv >= vec2f(0.0)) && all(uv < vec2f(1.0)) {
             let texel = vec2i(uv * vec2f(textureDimensions(scene_depth)));
             let depth = textureLoad(scene_depth, texel, 0).r;
-            // Reversed Z: 1 / depth grows with distance. Positive means something further away.
             let behind = (1.0 / max(depth, 1e-7) - 1.0 / ndc.z) * ndc.z;
             if abs(behind) < 0.003 {
                 base = textureLoad(scene_color, texel, 0).rgb;
             } else if behind > 0.0 {
-                // Nothing drawn where the surface should be: a see-through part of the texture.
                 out.solid = 0.0;
             }
         }

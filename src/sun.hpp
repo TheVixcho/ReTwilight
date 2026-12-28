@@ -1,5 +1,4 @@
 #pragma once
-// Sun position math from Dusklight mods/shadow_mod (CC0).
 #include <cmath>
 
 constexpr float kSunMoonDistance = 80000.0f;
@@ -43,6 +42,7 @@ inline float sun_moon_angle(float daytime) {
     return angle;
 }
 
+// Sun/moon position for a time of day. Math from Dusklight mods/shadow_mod (CC0).
 inline cXyz sun_moon_offset(float daytime) {
     const float angle = DEG_TO_RAD(sun_moon_angle(daytime));
     const float angleSin = sinf(angle);

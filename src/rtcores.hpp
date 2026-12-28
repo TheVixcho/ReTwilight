@@ -1,8 +1,3 @@
-// "RT cores" mode for the sun and moon shadows (experimental, Linux). Each frame:
-//   1. a compute pass copies scene depth and normals to a buffer the CPU can read,
-//   2. a few frames later our own Vulkan device traces them with VK_KHR_ray_query,
-//   3. the result is uploaded and reprojected onto the current image.
-// Included by mod.cpp after the shared globals.
 #pragma once
 
 #ifdef __linux__
@@ -13,7 +8,6 @@
 
 namespace rtcores {
 
-// Camera and light of one game frame.
 struct Frame {
     float world_from_proj[16];
     float world_from_view[16];
@@ -48,8 +42,8 @@ struct Payload {
     WGPUTextureView depth;
     WGPUTextureView normal;
     uint32_t frame;
-    uint32_t uniform_offset;  // composite only: current world_from_proj
-    uint32_t width, height;   // of the scene targets
+    uint32_t uniform_offset;
+    uint32_t width, height;
 };
 
 struct MaskUniforms {
@@ -110,7 +104,6 @@ inline void on_mapped(WGPUMapAsyncStatus status, WGPUStringView, void* slot, voi
     static_cast<Slot*>(slot)->state = status == WGPUMapAsyncStatus_Success ? kMapped : kFree;
 }
 
-// The frame whose trace is in flight.
 struct InFlight {
     Frame frame;
     uint32_t width = 0, height = 0;
@@ -118,7 +111,7 @@ struct InFlight {
 };
 inline InFlight g_flight;
 
-// Step 2: trace the newest finished copy.
+// Step 2: traces the newest finished copy on the Vulkan device.
 inline void trace_slot(Slot& slot) {
     const Frame& frame = slot.frame;
     if (frame.geometry != g.split) {
@@ -155,7 +148,7 @@ inline void trace_slot(Slot& slot) {
     g_flight = {frame, slot.width, slot.height, slot.order};
 }
 
-// Upload a finished trace as the mask the composite reads.
+// Uploads a finished trace as the mask read by the composite.
 inline void publish(const GfxComputeContext* ctx) {
     const Frame& frame = g_flight.frame;
     const InFlight& slot = g_flight;
@@ -203,6 +196,7 @@ inline void publish(const GfxComputeContext* ctx) {
     }
 }
 
+// Reads back and traces earlier frames, then copies this one at half resolution (step 1).
 inline void on_compute(
     ModContext*, const GfxComputeContext* ctx, const void* data, size_t size, void*) {
     std::lock_guard lock(g.mutex);
@@ -223,7 +217,6 @@ inline void on_compute(
         svc_log->info(mod_ctx, message.c_str());
     }
 
-    // Last frame's copy has been submitted by now: ask to read it back.
     for (Slot& slot : g.slots) {
         if (slot.state == kCopied) {
             slot.state = kMapping;
@@ -251,7 +244,6 @@ inline void on_compute(
         if (idle) {
             trace_slot(*newest);
         }
-        // Keep only the newest copy while waiting.
         for (Slot& slot : g.slots) {
             if (slot.state == kMapped && (slot.order < newest->order || idle)) {
                 wgpuBufferUnmap(slot.readback);
@@ -260,7 +252,6 @@ inline void on_compute(
         }
     }
 
-    // Step 1: copy this frame, at half resolution.
     Slot* slot = nullptr;
     for (Slot& s : g.slots) {
         if (s.state == kFree) {
@@ -326,7 +317,7 @@ inline void on_compute(
     slot->state = kCopied;
 }
 
-// Step 3: lay the traced mask over the current image.
+// Step 3: reprojects the traced mask onto the current image.
 inline void on_composite(
     ModContext*, const GfxDrawContext* ctx, const void* data, size_t size, void*) {
     std::lock_guard lock(g.mutex);
@@ -390,6 +381,7 @@ inline void on_composite(
     wgpuBindGroupRelease(group);
 }
 
+// RT cores mode for sun/moon shadows (experimental, Linux). Loads shaders and registers passes.
 inline bool initialize() {
     if (svc_resource->load(mod_ctx, "rtcores.spv", &g.spirv) != MOD_OK ||
         svc_resource->load(mod_ctx, "rtcores.wgsl", &g.wgsl) != MOD_OK)
@@ -406,7 +398,7 @@ inline bool initialize() {
            svc_gfx->register_draw_type(mod_ctx, &draw, &g.drawType) == MOD_OK;
 }
 
-// Game thread. Returns false while there is no traced mask yet, so the caller draws with shaders.
+// Queues a frame; returns false while there is no mask yet, so shaders draw instead.
 inline bool submit(const Frame& frame, const GfxResolvedTargets& targets) {
     if (g_status == Status::Unavailable) {
         return false;
@@ -430,11 +422,11 @@ inline bool submit(const Frame& frame, const GfxResolvedTargets& targets) {
     return true;
 }
 
+// Releases all WebGPU and Vulkan resources.
 inline void shutdown() {
     std::lock_guard lock(g.mutex);
     g_maskReady = false;
     for (Slot& slot : g.slots) {
-        // Destroying first finishes any pending map while our callback still exists.
         if (slot.readback) wgpuBufferDestroy(slot.readback);
         if (slot.readback) wgpuBufferRelease(slot.readback);
         if (slot.storage) wgpuBufferRelease(slot.storage);
@@ -462,7 +454,7 @@ inline void shutdown() {
     g_status = Status::Untried;
 }
 
-#else  // no Vulkan path yet on other systems
+#else
 
 inline bool initialize() {
     g_status = Status::Unavailable;
@@ -473,4 +465,4 @@ inline void shutdown() {}
 
 #endif
 
-}  // namespace rtcores
+}

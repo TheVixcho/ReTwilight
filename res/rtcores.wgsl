@@ -1,7 +1,3 @@
-// The WebGPU side of the RT cores mode: hands depth and normals to the Vulkan tracer, then lays
-// its result (a frame or two old) back over the current image.
-
-// ---- extract -----------------------------------------------------------------
 @group(0) @binding(0) var source_depth: texture_2d<f32>;
 @group(0) @binding(1) var source_normals: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> pixels: array<vec2u>;
@@ -12,6 +8,7 @@ struct Size {
 }
 @group(0) @binding(3) var<uniform> size: Size;
 
+// Copies depth and normals into a buffer for the Vulkan tracer.
 @compute @workgroup_size(8, 8)
 fn cs_extract(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= size.width || id.y >= size.height {
@@ -24,9 +21,8 @@ fn cs_extract(@builtin(global_invocation_id) id: vec3u) {
     pixels[id.y * size.width + id.x] = vec2u(bitcast<u32>(depth), pack4x8unorm(normal));
 }
 
-// ---- composite ---------------------------------------------------------------
 struct Mask {
-    proj_from_world: mat4x4f,  // camera the mask was traced with
+    proj_from_world: mat4x4f,
     eye: vec3f,
     strength: f32,
 }
@@ -35,7 +31,7 @@ struct Current {
 }
 
 @group(0) @binding(4) var current_depth: texture_2d<f32>;
-@group(0) @binding(5) var traced: texture_2d<f32>;  // r: lit, g: distance from the traced eye
+@group(0) @binding(5) var traced: texture_2d<f32>;
 @group(0) @binding(6) var<uniform> mask: Mask;
 @group(0) @binding(7) var<uniform> current: Current;
 
@@ -45,6 +41,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
     return vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
 }
 
+// Lays the traced mask (a frame or two old) over the current image.
 @fragment
 fn fs_composite(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let depth = textureLoad(current_depth, vec2i(position.xy), 0).r;
@@ -55,7 +52,6 @@ fn fs_composite(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let h = current.world_from_proj * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     let world = h.xyz / h.w;
 
-    // Where was this point when the mask was traced?
     let clip = mask.proj_from_world * vec4f(world, 1.0);
     if clip.w <= 0.0 {
         return vec4f(1.0);
@@ -74,7 +70,6 @@ fn fs_composite(@builtin(position) position: vec4f) -> @location(0) vec4f {
     for (var i = 0; i < 4; i += 1) {
         let corner = vec2i(i & 1, i >> 1);
         let value = textureLoad(traced, clamp(base + corner, vec2i(0), size - 1), 0);
-        // Skip neighbours that belong to another surface.
         if abs(value.g - expected) > expected * 0.02 + 8.0 {
             continue;
         }

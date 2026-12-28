@@ -1,4 +1,3 @@
-// Strand hair for Link: roots scattered on the game's own hair mesh, simulated on the CPU.
 #pragma once
 
 #include "characters.hpp"
@@ -11,7 +10,7 @@
 
 namespace hair {
 
-constexpr int kPoints = 7;  // per strand, root included
+constexpr int kPoints = 7;
 constexpr float kStep = 1.0f / 60.0f;
 
 struct V3 {
@@ -27,43 +26,40 @@ inline V3 normalize(V3 a) {
     return l > 1e-5f ? a * (1.0f / l) : V3{0, -1, 0};
 }
 
-// Matches the vertex layout in hair.wgsl.
 struct Vertex {
     float position[3];
-    float along;  // 0 at the root, 1 at the tip
+    float along;
     float tangent[3];
-    float side;   // -1 or 1 across the ribbon
-    float shade;  // per strand brightness
-    float home[3];  // where this point rests on the original hair, to pick up its color
-    float normal[4];  // of the scalp under the strand, so it is lit like the original hair
+    float side;
+    float shade;
+    float home[3];
+    float normal[4];
 };
 static_assert(sizeof(Vertex) == 64);
 
 struct Strand {
-    characters::Vertex corner[3];  // the root triangle
+    characters::Vertex corner[3];
     float bary[3];
-    // In the first corner's matrix frame, relative to the root:
-    V3 rest[kPoints];  // styled shape
-    V3 home[kPoints];  // surface of the original hair under each point, for its color
-    V3 normal;         // of that surface
-    // World space, on top of the animated shape:
+    V3 rest[kPoints];
+    V3 home[kPoints];
+    V3 normal;
     V3 offset[kPoints];
     V3 velocity[kPoints];
     V3 point[kPoints];
     float shade;
-    float freedom;  // 0 holds the hairstyle, 1 swings loose (front locks)
+    float freedom;
 };
 
 struct Settings {
-    float stiffness = 0.2f;  // spring back to the animated shape, per step
-    V3 wind;                 // acceleration from the breeze and the game's own wind
+    float stiffness = 0.2f;
+    V3 wind;
 };
 
 struct Hair {
     std::vector<Strand> strands;
     J3DModel* model = nullptr;
-    bool fur = false;  // short body coat (wolf) instead of a head of hair
-    float time = 0;    // seconds, drives the gusts
+    bool fur = false;
+    float time = 0;
     size_t builtCount = 0;
     size_t builtLocks = 0;
     float builtLength = 0;
@@ -93,7 +89,6 @@ inline V3 root_of(J3DModel* model, const Strand& s) {
     return root;
 }
 
-// Joint 0 of the hair model is the head: X points out of the face, Y down the neck, Z to the side.
 inline V3 head_center(J3DModel* model) {
     Mtx m;
     characters::presented(model->getAnmMtx(0), m);
@@ -123,9 +118,9 @@ inline V3 closest_point(V3 p, V3 a, V3 b, V3 c) {
     return a + ab * (vb * denom) + ac * (vc * denom);
 }
 
+// Scatters strands over the game's hair mesh and keeps a few locks (all strands for fur).
 inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& shapes, bool fur,
     V3 forward, size_t count, size_t locks, float strandLength) {
-    // count: strands for a wolf coat, or candidate roots to choose the locks from.
     hair = {};
     hair.model = model;
     hair.fur = fur;
@@ -156,15 +151,14 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
         return;
     }
 
-    // The hair mesh in its current pose: strands are laid over it so the hairstyle keeps its shape.
     const V3 center = head_center(model);
     struct Face {
         V3 a, b, c, out;
-        V3 along_u, along_v;  // world directions of the texture axes
+        V3 along_u, along_v;
     };
     std::vector<Face> faces;
     faces.reserve(sources.size());
-    float outward = 0;  // which way the triangle winding faces, decided by majority
+    float outward = 0;
     for (const Source& source : sources) {
         const auto at = [](const characters::Vertex& v) {
             return V3{v.world[0], v.world[1], v.world[2]};
@@ -193,7 +187,6 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
         }
     }
 
-    // Hair is painted along one of the two texture axes: the one that mostly hangs downwards.
     float upright_u = 0, upright_v = 0;
     for (const Face& f : faces) {
         upright_u += std::fabs(f.along_u.y);
@@ -203,7 +196,6 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
     flow.reserve(faces.size());
     for (const Face& f : faces) {
         V3 d = upright_u > upright_v ? f.along_u : f.along_v;
-        // From root to tip: downwards, or forwards where the hair is combed over the top.
         if (dot(d, V3{forward.x * 0.6f, -1.0f, forward.z * 0.6f}) < 0) {
             d = d * -1.0f;
         }
@@ -236,7 +228,6 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
         const V3 root = root_of(model, s);
         const V3 down{0, -1, 0};
         const V3 jitter{random(rng) - 0.5f, random(rng) - 0.5f, random(rng) - 0.5f};
-        // Hair that hangs in front of the face and the tip at the back move the most.
         const V3 offset = root - center;
         const float ahead = dot(offset, forward);
         const auto ramp = [](float x) { return std::clamp(x, 0.0f, 1.0f); };
@@ -255,19 +246,16 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
         s.normal = rotate_inverse(m, normal);
         for (int k = 1; k < kPoints; ++k) {
             const float t = static_cast<float>(k) / (kPoints - 1);
-            // Comb the way the texture is painted, along the surface.
             const V3 wish = painted + down * 0.15f;
             const V3 comb = normalize(wish - normal * dot(wish, normal) + jitter * 0.08f);
             const V3 wanted = surface + comb * segment;
             if (fur) {
-                // Short coat: swept from nose to tail, lifted a little off the skin.
                 const V3 back = forward * -1.0f;
                 const V3 along = normalize(back - normal * dot(back, normal) + down * 0.4f);
                 point = point + normalize(along + normal * (0.45f * (1.0f - t)) + down * (0.25f * t) +
                                           jitter * 0.3f) * segment;
                 surface = root;
             } else {
-                // Stay on the mesh, so the hairstyle is never fuller or longer than the original.
                 float best = 1e30f;
                 V3 on = wanted;
                 for (const Face& f : faces) {
@@ -293,15 +281,13 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
     if (fur) {
         return;
     }
-    // A handful of real locks, where movement shows: most in front, the rest at the back tip. The
-    // rest of the head stays the game's own hair.
     constexpr float kReach = 2.6f;
     constexpr size_t kPerLock = 60;
     std::vector<size_t> leaders;
     const auto add_leaders = [&](size_t wanted, auto&& in_zone) {
         while (leaders.size() < wanted) {
             size_t pick = count;
-            float farthest = kReach * kReach;  // locks do not pile on top of each other
+            float farthest = kReach * kReach;
             for (size_t i = 0; i < count; ++i) {
                 const V3 offset = hair.strands[i].point[0] - center;
                 if (!in_zone(hair.strands[i], offset)) {
@@ -313,7 +299,7 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
                     nearest = std::min(nearest, dot(d, d));
                 }
                 if (leaders.empty()) {
-                    nearest = dot(offset, forward) + 1000.0f;  // start with the foremost
+                    nearest = dot(offset, forward) + 1000.0f;
                 }
                 if (nearest > farthest) {
                     farthest = nearest;
@@ -326,7 +312,6 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
             leaders.push_back(pick);
         }
     };
-    // Very low quality spends all its locks on the hair hanging in front.
     add_leaders(locks <= 4 ? locks : (locks * 3 + 2) / 5,
         [](const Strand& s, V3) { return s.freedom > 0.5f; });
     add_leaders(locks <= 4 ? 0 : locks, [&](const Strand&, V3 offset) {
@@ -369,8 +354,7 @@ inline void build(Hair& hair, J3DModel* model, const std::vector<J3DShape*>& sha
     hair.strands = std::move(kept);
 }
 
-// The strands ride on the animated head exactly; physics only adds a small springy offset on top,
-// so no animation can leave the hair behind.
+// Strands follow the animated head exactly, with a small springy offset on top.
 inline void simulate(Hair& hair, const Settings& settings, float elapsed) {
     hair.accumulator = std::min(hair.accumulator + elapsed, 4 * kStep);
     const int steps = static_cast<int>(hair.accumulator / kStep);
@@ -381,13 +365,11 @@ inline void simulate(Hair& hair, const Settings& settings, float elapsed) {
         const V3 root = root_of(hair.model, s);
         Mtx m;
         characters::draw_matrix(hair.model, s.corner[0].matrix, m);
-        // Slow swell plus a small flutter; neighbouring strands are only slightly out of step.
         const float phase = s.shade * 23.0f + (root.x + root.z) * 0.02f;
         const float gust = 0.65f + 0.35f * std::sin(hair.time * 1.3f + phase * 0.2f) *
                                        std::sin(hair.time * 0.47f) +
             0.2f * std::sin(hair.time * 6.1f + phase);
         const V3 wind = settings.wind * (gust * kStep * kStep);
-        // Soft springs on the loose front locks: a few small hops before they settle.
         const float spring = settings.stiffness * (0.7f - 0.42f * s.freedom);
         const float damping = 0.86f;
         s.point[0] = root;
@@ -412,6 +394,7 @@ inline void simulate(Hair& hair, const Settings& settings, float elapsed) {
     }
 }
 
+// Turns every strand into ribbon vertices (layout matches hair.wgsl).
 inline void write_vertices(const Hair& hair, std::vector<Vertex>& out) {
     out.resize(hair.strands.size() * kPoints * 2);
     size_t at = 0;
@@ -432,9 +415,8 @@ inline void write_vertices(const Hair& hair, std::vector<Vertex>& out) {
     }
 }
 
-// Thin ribbons of every eighth strand, so the hair casts traced shadows.
+// Thin ribbons of some loose strands so the hair casts traced shadows.
 inline void append_shadow_triangles(const Hair& hair, std::vector<Tri>& out) {
-    // The coat is so short that the body's own shadow covers it.
     for (size_t i = 0; !hair.fur && i < hair.strands.size(); i += 8) {
         const Strand& s = hair.strands[i];
         for (int k = kPoints - 2; s.freedom > 0.5f && k < kPoints; ++k) {
@@ -448,4 +430,4 @@ inline void append_shadow_triangles(const Hair& hair, std::vector<Tri>& out) {
     }
 }
 
-}  // namespace hair
+}

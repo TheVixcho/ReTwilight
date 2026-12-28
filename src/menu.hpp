@@ -1,10 +1,8 @@
-// Generated menu: ReTwilight settings window, in English and Spanish.
-// Included by mod.cpp after the config handles.
 #pragma once
 
 namespace menu {
 
-// Europe discs report 3 for Spanish.
+// True when the menu should be in Spanish (option or game language).
 inline bool spanish() {
     const int64_t choice = get_int(g_cvarLanguage, 0);
     return choice == 2 || (choice == 0 && dComIfGs_getPalLanguage() == 3);
@@ -136,6 +134,7 @@ inline ModResult tab_4(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
     return MOD_OK;
 }
 
+// Opens the settings window with its five tabs.
 inline void open(ModContext*, void*) {
     const bool es = spanish();
     UiTabDesc tabs[5];
@@ -159,7 +158,7 @@ inline void open(ModContext*, void*) {
     svc_ui->window_push(mod_ctx, &window, &handle);
 }
 
-// The entry in the game's Mods window.
+// ReTwilight entry in the game's Mods window.
 inline ModResult panel(ModContext*, UiElementHandle pane, void*, ModError*) {
     const bool es = spanish();
     svc_ui->pane_add_section(mod_ctx, pane, "ReTwilight (beta)");
@@ -175,4 +174,4 @@ inline ModResult panel(ModContext*, UiElementHandle pane, void*, ModError*) {
     return MOD_OK;
 }
 
-}  // namespace menu
+}

@@ -1,4 +1,3 @@
-// Minimal BVH (median split) over a triangle soup, laid out for the WGSL traversal in rt.wgsl.
 #pragma once
 
 #include <algorithm>
@@ -8,11 +7,9 @@
 
 struct Tri {
     float v[3][3];
-    float material = 0.0f;  // collision attribute + 1, or 0 when unknown
+    float material = 0.0f;
 };
 
-// Mirror of the WGSL Node struct. Leaves: count > 0, first = first triangle.
-// Inner nodes: count == 0, the left child is the next node and first = right child.
 struct Node {
     float min[3];
     uint32_t first;
@@ -21,7 +18,6 @@ struct Node {
 };
 static_assert(sizeof(Node) == 32);
 
-// Mirror of the WGSL Triangle struct: origin plus two edges.
 struct PackedTri {
     float v0[4];
     float e1[4];
@@ -38,6 +34,7 @@ namespace bvh_detail {
 
 constexpr size_t kLeafSize = 4;
 
+// Median split build. Inner nodes: left child is next, first is the right child.
 inline void build_node(Bvh& out, std::vector<Tri>& tris, size_t begin, size_t end) {
     Node node{{FLT_MAX, FLT_MAX, FLT_MAX}, 0, {-FLT_MAX, -FLT_MAX, -FLT_MAX}, 0};
     float cmin[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
@@ -89,9 +86,9 @@ inline void build_node(Bvh& out, std::vector<Tri>& tris, size_t begin, size_t en
     build_node(out, tris, mid, end);
 }
 
-}  // namespace bvh_detail
+}
 
-// Joins two trees under a new root. tag marks the second tree's triangles for the shader.
+// Joins two trees under a new root; tag marks the second tree's triangles.
 inline Bvh merge_bvh(const Bvh& a, Bvh b, float tag) {
     for (PackedTri& tri : b.tris) {
         tri.v0[3] = tag;
@@ -125,7 +122,7 @@ inline Bvh merge_bvh(const Bvh& a, Bvh b, float tag) {
     return out;
 }
 
-// Median split keeps the depth at about log2(n / 4), well inside the shader's 32-entry stack.
+// Builds a BVH over a triangle soup, shallow enough for the shader's 32-entry stack.
 inline Bvh build_bvh(std::vector<Tri> tris) {
     Bvh out;
     if (!tris.empty()) {

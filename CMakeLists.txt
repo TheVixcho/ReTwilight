@@ -12,5 +12,4 @@ add_mod(retwilight
     RES_DIR  res
 )
 
-# Frame interpolation interface, so strands follow the pose the game actually draws.
 target_include_directories(retwilight PRIVATE "${DUSK_DIR}/src")

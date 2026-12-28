@@ -1,5 +1,3 @@
-// A small Vulkan device of our own with VK_KHR_ray_query: the game renders through WebGPU, which
-// has no access to the ray tracing cores. Data goes in and out through host memory.
 #pragma once
 
 #define VK_NO_PROTOTYPES
@@ -47,7 +45,6 @@ struct Accel {
     Buffer storage;
 };
 
-// Matches the Params block of rtcores.comp.
 struct Params {
     float world_from_proj[16];
     float world_from_view[16];
@@ -57,11 +54,13 @@ struct Params {
     float extra[4];
 };
 
+// Own Vulkan device with VK_KHR_ray_query, since the game's WebGPU cannot use RT cores.
 class Tracer {
 public:
     std::string error;
     std::string deviceName;
 
+    // Loads libvulkan and creates the device and pipeline.
     bool init(const void* spirv, size_t spirvBytes) {
         library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
         if (library == nullptr) return fail("libvulkan.so.1 not found");
@@ -82,8 +81,7 @@ public:
         return create_device() && create_pipeline(spirv, spirvBytes);
     }
 
-    // Triangles as 9 floats each. Level and characters are separate so they can use their own gap.
-    // Submits and returns; collect() picks the result up later so the game never waits.
+    // Builds the acceleration structures and submits the trace without waiting.
     bool trace(const std::vector<float>& world, const std::vector<float>& characters,
         const void* pixels, Params params) {
         const uint32_t count = params.size[0] * params.size[1];
@@ -189,7 +187,7 @@ public:
 
     bool busy() const { return pending != 0; }
 
-    // True once, when the submitted trace has finished.
+    // Returns true once, when the submitted trace has finished.
     bool collect(std::vector<float>& out) {
         if (pending == 0) return false;
         const VkResult status = vkGetFenceStatus(device, fence);
@@ -232,6 +230,7 @@ private:
         return false;
     }
 
+    // Picks a ray query GPU, preferring a discrete one.
     bool create_device() {
         uint32_t count = 0;
         vkEnumeratePhysicalDevices(instance, &count, nullptr);
@@ -257,7 +256,6 @@ private:
             if (found != 3) continue;
             VkPhysicalDeviceProperties properties;
             vkGetPhysicalDeviceProperties(candidate, &properties);
-            // Prefer a discrete GPU over an integrated one.
             if (physical == VK_NULL_HANDLE ||
                 properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
             {
@@ -372,7 +370,7 @@ private:
                fail("cannot allocate descriptors");
     }
 
-    // Host visible buffer that only ever grows.
+    // Allocates a buffer that only ever grows.
     bool reserve(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool host = true, bool cached = false) {
         if (b.handle != VK_NULL_HANDLE && b.size >= size) return true;
         destroy(b);
@@ -417,6 +415,7 @@ private:
         return true;
     }
 
+    // Records the build of one acceleration structure.
     bool build(Accel& accel, VkAccelerationStructureTypeKHR type,
         const VkAccelerationStructureGeometryKHR& geometry, uint32_t primitives, Buffer& work) {
         VkAccelerationStructureBuildGeometryInfoKHR info{
@@ -448,7 +447,6 @@ private:
                 return fail("cannot create an acceleration structure");
             }
         }
-        // 256 covers every driver's scratch alignment.
         if (!reserve(work, sizes.buildScratchSize + 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false))
         {
             return fail("out of GPU memory");
@@ -520,11 +518,11 @@ private:
     Buffer input, output, paramBuffer, vertices[2], instanceBuffer, scratch[3];
     Accel bottom[2], top;
     std::vector<float> builtWorld;
-    uint32_t pending = 0;  // pixels of the trace in flight
+    uint32_t pending = 0;
 #define X(name) PFN_##name name = nullptr;
     RTVK_INSTANCE(X)
     RTVK_DEVICE(X)
 #undef X
 };
 
-}  // namespace rtvk
+}

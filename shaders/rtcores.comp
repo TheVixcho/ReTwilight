@@ -1,20 +1,18 @@
 #version 460
-// Sun/moon shadows with the GPU's ray tracing cores. Compile:
-//   glslc --target-env=vulkan1.2 shaders/rtcores.comp -o res/rtcores.spv
 #extension GL_EXT_ray_query : require
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
-layout(set = 0, binding = 1, std430) readonly buffer Input { uvec2 pixel[]; };  // depth, normal
-layout(set = 0, binding = 2, std430) writeonly buffer Output { vec2 mask[]; };  // lit, distance
+layout(set = 0, binding = 1, std430) readonly buffer Input { uvec2 pixel[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Output { vec2 mask[]; };
 layout(set = 0, binding = 3, std430) readonly buffer Params {
     mat4 world_from_proj;
     mat4 world_from_view;
-    vec4 light;  // xyz direction, w softness
-    vec4 eye;    // xyz, w bias
-    uvec4 size;  // width, height, samples
-    vec4 extra;  // x minimum distance
+    vec4 light;
+    vec4 eye;
+    uvec4 size;
+    vec4 extra;
 };
 
 float hash(vec2 p) {
@@ -31,6 +29,8 @@ bool blocked(vec3 origin, vec3 dir, uint mask_bits, float t_min) {
            gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
+// Sun/moon shadows with ray query. Compile:
+// glslc --target-env=vulkan1.2 shaders/rtcores.comp -o res/rtcores.spv
 void main() {
     uvec2 p = gl_GlobalInvocationID.xy;
     if (p.x >= size.x || p.y >= size.y) {
@@ -38,7 +38,7 @@ void main() {
     }
     uint index = p.y * size.x + p.x;
     float depth = uintBitsToFloat(pixel[index].x);
-    if (depth <= 0.0) {  // reversed Z: sky
+    if (depth <= 0.0) {
         mask[index] = vec2(1.0, 0.0);
         return;
     }
@@ -68,7 +68,6 @@ void main() {
             if (size.z > 1u) {
                 dir = normalize(dir + (tangent * cos(phi) + bitangent * sin(phi)) * r);
             }
-            // Level collision (mask 1) and characters (mask 2) need different self-shadow gaps.
             if (blocked(origin, dir, 1u, extra.x) || blocked(origin, dir, 2u, min(extra.x, 3.0))) {
                 ++hits;
             }
