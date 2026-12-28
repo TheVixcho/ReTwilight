@@ -2,7 +2,7 @@
   "id": "io.github.thevixcho.retwilight",
   "name": "ReTwilight (BETA)",
   "version": "0.1.0",
-  "author": "vixcho",
+  "author": "thevixcho",
   "description": "BETA. Ray traced lighting (beta) and physics for Link's hair (beta).",
   "icon": "res/icon.png",
   "banner": "res/banner.png"
